@@ -315,8 +315,8 @@ async def create_order(data: OrderCreate, user = Depends(get_current_user)):
                     "quantity": 1
                 }],
                 mode="payment",
-                success_url=f"{os.environ.get('APP_URL', 'http://localhost')}/order-success?order_id={order_id}",
-                cancel_url=f"{os.environ.get('APP_URL', 'http://localhost')}/cart",
+                success_url=f"{os.environ['APP_URL']}/order-success?order_id={order_id}",
+                cancel_url=f"{os.environ['APP_URL']}/cart",
                 metadata={"order_id": order_id}
             )
             checkout_url = session.url
@@ -372,13 +372,17 @@ async def analyze_nutrition(data: NutritionAnalyzeRequest, user = Depends(get_cu
 # ============ ADMIN ============
 @api.get("/admin/stats")
 async def admin_stats(user = Depends(admin_only)):
+    revenue_agg = await db.orders.aggregate([
+        {"$match": {"payment_status": "paid"}},
+        {"$group": {"_id": None, "revenue": {"$sum": "$total"}}}
+    ]).to_list(1)
     return {
         "users": await db.users.count_documents({}),
         "vendors": await db.vendors.count_documents({}),
         "products": await db.products.count_documents({}),
         "orders": await db.orders.count_documents({}),
         "compliance_submissions": await db.compliance_submissions.count_documents({}),
-        "revenue": sum([o.get("total", 0) for o in await db.orders.find({"payment_status": "paid"}, {"_id": 0, "total": 1}).to_list(1000)])
+        "revenue": revenue_agg[0]["revenue"] if revenue_agg else 0
     }
 
 @api.get("/admin/users")
