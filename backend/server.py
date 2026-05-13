@@ -276,10 +276,13 @@ async def create_product(data: ProductCreate, user = Depends(get_current_user)):
 # ============ ORDERS ============
 @api.post("/orders")
 async def create_order(data: OrderCreate, user = Depends(get_current_user)):
+    product_ids = [item.product_id for item in data.items]
+    products = await db.products.find({"id": {"$in": product_ids}}, {"_id": 0}).to_list(len(product_ids))
+    products_map = {p["id"]: p for p in products}
     total = 0.0
     items_full = []
     for item in data.items:
-        p = await db.products.find_one({"id": item.product_id}, {"_id": 0})
+        p = products_map.get(item.product_id)
         if not p: raise HTTPException(404, f"Product {item.product_id} not found")
         price = p["wholesale_price"] if item.is_wholesale and p["wholesale_price"] > 0 else p["retail_price"]
         line_total = price * item.quantity
