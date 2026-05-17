@@ -20,7 +20,7 @@ JWT_SECRET = os.environ['JWT_SECRET']
 JWT_ALG = os.environ.get('JWT_ALGORITHM', 'HS256')
 TOKEN_EXPIRE = int(os.environ.get('ACCESS_TOKEN_EXPIRE_MINUTES', 10080))
 
-app = FastAPI(title="Taghdiya Platform API")
+app = FastAPI(title="Tayyib Platform API")
 api = APIRouter(prefix="/api")
 security = HTTPBearer(auto_error=False)
 
@@ -39,14 +39,6 @@ class UserLogin(BaseModel):
     email: EmailStr
     password: str
 
-class UserOut(BaseModel):
-    id: str
-    email: str
-    full_name: str
-    role: str
-    phone: Optional[str] = None
-    created_at: str
-
 class Vendor(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     owner_id: str
@@ -58,10 +50,12 @@ class Vendor(BaseModel):
     logo_url: str = ""
     cover_url: str = ""
     video_url: str = ""
+    gallery: List[str] = []
     address: str = ""
     country: str = ""
     city: str = ""
     rating: float = 0.0
+    review_count: int = 0
     verified: bool = False
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -74,6 +68,7 @@ class VendorCreate(BaseModel):
     logo_url: str = ""
     cover_url: str = ""
     video_url: str = ""
+    gallery: List[str] = []
     address: str = ""
     country: str = ""
     city: str = ""
@@ -87,6 +82,7 @@ class Product(BaseModel):
     description_ar: str = ""
     image_url: str = ""
     video_url: str = ""
+    gallery: List[str] = []
     retail_price: float
     wholesale_price: float = 0.0
     wholesale_min_qty: int = 10
@@ -96,9 +92,11 @@ class Product(BaseModel):
     protein_g: float = 0.0
     carbs_g: float = 0.0
     fat_g: float = 0.0
-    quality_grade: int = 5  # 1-10
+    quality_grade: int = 5
     category: str = ""
     ingredients: str = ""
+    rating: float = 0.0
+    review_count: int = 0
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 class ProductCreate(BaseModel):
@@ -109,6 +107,7 @@ class ProductCreate(BaseModel):
     description_ar: str = ""
     image_url: str = ""
     video_url: str = ""
+    gallery: List[str] = []
     retail_price: float
     wholesale_price: float = 0.0
     wholesale_min_qty: int = 10
@@ -147,6 +146,33 @@ class NutritionAnalyzeRequest(BaseModel):
     food_description: str
     quantity_grams: Optional[float] = None
 
+class ReviewCreate(BaseModel):
+    target_type: Literal["product", "vendor"]
+    target_id: str
+    rating: int  # 1-5
+    title: str = ""
+    body: str = ""
+    images: List[str] = []
+
+class RecipeCreate(BaseModel):
+    name: str
+    name_ar: str = ""
+    description: str = ""
+    description_ar: str = ""
+    image_url: str = ""
+    prep_minutes: int = 30
+    servings: int = 4
+    ingredients: List[str] = []
+    ingredients_ar: List[str] = []
+    steps: List[str] = []
+    steps_ar: List[str] = []
+    calories_per_serving: float = 0.0
+    protein_g: float = 0.0
+    carbs_g: float = 0.0
+    fat_g: float = 0.0
+    related_product_ids: List[str] = []
+    category: str = "general"
+
 # ============ AUTH HELPERS ============
 def hash_password(pw: str) -> str:
     return bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()
@@ -172,11 +198,6 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
         return user
     except jwt.PyJWTError:
         raise HTTPException(401, "Invalid token")
-
-async def require_role(roles: List[str], user = Depends(get_current_user)):
-    if user["role"] not in roles:
-        raise HTTPException(403, "Insufficient permissions")
-    return user
 
 def admin_only(user = Depends(get_current_user)):
     if user["role"] != "admin":
@@ -224,8 +245,7 @@ async def list_vendors(type: Optional[str] = None, country: Optional[str] = None
     if type: query["type"] = type
     if country: query["country"] = country
     if q: query["$or"] = [{"name": {"$regex": q, "$options": "i"}}, {"name_ar": {"$regex": q, "$options": "i"}}]
-    vendors = await db.vendors.find(query, {"_id": 0}).to_list(200)
-    return vendors
+    return await db.vendors.find(query, {"_id": 0}).to_list(200)
 
 @api.get("/vendors/{vendor_id}")
 async def get_vendor(vendor_id: str):
@@ -242,6 +262,16 @@ async def create_vendor(data: VendorCreate, user = Depends(get_current_user)):
     vendor = Vendor(owner_id=user["id"], **data.dict())
     await db.vendors.insert_one(vendor.dict())
     return vendor.dict()
+
+@api.put("/vendors/{vendor_id}")
+async def update_vendor(vendor_id: str, data: VendorCreate, user = Depends(get_current_user)):
+    v = await db.vendors.find_one({"id": vendor_id})
+    if not v: raise HTTPException(404, "Not found")
+    if user["role"] != "admin" and v["owner_id"] != user["id"]:
+        raise HTTPException(403, "Not yours")
+    await db.vendors.update_one({"id": vendor_id}, {"$set": data.dict()})
+    updated = await db.vendors.find_one({"id": vendor_id}, {"_id": 0})
+    return updated
 
 @api.get("/my/vendors")
 async def my_vendors(user = Depends(get_current_user)):
@@ -273,6 +303,26 @@ async def create_product(data: ProductCreate, user = Depends(get_current_user)):
     await db.products.insert_one(p.dict())
     return p.dict()
 
+@api.put("/products/{pid}")
+async def update_product(pid: str, data: ProductCreate, user = Depends(get_current_user)):
+    p = await db.products.find_one({"id": pid})
+    if not p: raise HTTPException(404, "Not found")
+    vendor = await db.vendors.find_one({"id": p["vendor_id"]})
+    if user["role"] != "admin" and vendor["owner_id"] != user["id"]:
+        raise HTTPException(403, "Not yours")
+    await db.products.update_one({"id": pid}, {"$set": data.dict()})
+    return await db.products.find_one({"id": pid}, {"_id": 0})
+
+@api.delete("/products/{pid}")
+async def delete_product(pid: str, user = Depends(get_current_user)):
+    p = await db.products.find_one({"id": pid})
+    if not p: raise HTTPException(404, "Not found")
+    vendor = await db.vendors.find_one({"id": p["vendor_id"]})
+    if user["role"] != "admin" and vendor["owner_id"] != user["id"]:
+        raise HTTPException(403, "Not yours")
+    await db.products.delete_one({"id": pid})
+    return {"success": True}
+
 # ============ ORDERS ============
 @api.post("/orders")
 async def create_order(data: OrderCreate, user = Depends(get_current_user)):
@@ -296,27 +346,21 @@ async def create_order(data: OrderCreate, user = Depends(get_current_user)):
     order = {
         "id": order_id, "customer_id": user["id"], "customer_name": user["full_name"],
         "items": items_full, "total": round(total, 2), "currency": "USD",
-        "payment_method": data.payment_method,
-        "payment_status": "pending",
+        "payment_method": data.payment_method, "payment_status": "pending",
         "delivery_address": data.delivery_address, "phone": data.phone, "notes": data.notes,
-        "status": "new",
-        "created_at": datetime.now(timezone.utc).isoformat()
+        "status": "new", "created_at": datetime.now(timezone.utc).isoformat()
     }
     await db.orders.insert_one(order)
-
     checkout_url = None
     if data.payment_method == "online":
         try:
             import stripe
-            stripe.api_key = os.environ.get("STRIPE_API_KEY")
+            stripe.api_key = os.environ["STRIPE_API_KEY"]
             session = stripe.checkout.Session.create(
                 payment_method_types=["card"],
-                line_items=[{
-                    "price_data": {"currency": "usd",
-                        "product_data": {"name": f"Order {order_id[:8]}"},
-                        "unit_amount": int(total * 100)},
-                    "quantity": 1
-                }],
+                line_items=[{"price_data": {"currency": "usd",
+                    "product_data": {"name": f"Order {order_id[:8]}"},
+                    "unit_amount": int(total * 100)}, "quantity": 1}],
                 mode="payment",
                 success_url=f"{os.environ['APP_URL']}/order-success?order_id={order_id}",
                 cancel_url=f"{os.environ['APP_URL']}/cart",
@@ -326,14 +370,72 @@ async def create_order(data: OrderCreate, user = Depends(get_current_user)):
             await db.orders.update_one({"id": order_id}, {"$set": {"stripe_session_id": session.id}})
         except Exception as e:
             logger.error(f"Stripe error: {e}")
-            checkout_url = None
-
     order.pop("_id", None)
     return {"order": order, "checkout_url": checkout_url}
 
 @api.get("/my/orders")
 async def my_orders(user = Depends(get_current_user)):
     return await db.orders.find({"customer_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(100)
+
+# ============ REVIEWS ============
+@api.post("/reviews")
+async def create_review(data: ReviewCreate, user = Depends(get_current_user)):
+    if not 1 <= data.rating <= 5:
+        raise HTTPException(400, "Rating must be 1-5")
+    # Prevent duplicates: one review per user per target
+    existing = await db.reviews.find_one({"author_id": user["id"], "target_type": data.target_type, "target_id": data.target_id})
+    if existing:
+        raise HTTPException(400, "You already reviewed this")
+    review = {
+        "id": str(uuid.uuid4()), "author_id": user["id"], "author_name": user["full_name"],
+        "target_type": data.target_type, "target_id": data.target_id,
+        "rating": data.rating, "title": data.title, "body": data.body, "images": data.images,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.reviews.insert_one(review)
+    # Recompute aggregate
+    agg = await db.reviews.aggregate([
+        {"$match": {"target_type": data.target_type, "target_id": data.target_id}},
+        {"$group": {"_id": None, "avg": {"$avg": "$rating"}, "count": {"$sum": 1}}}
+    ]).to_list(1)
+    if agg:
+        col = db.products if data.target_type == "product" else db.vendors
+        await col.update_one({"id": data.target_id},
+            {"$set": {"rating": round(agg[0]["avg"], 1), "review_count": agg[0]["count"]}})
+    review.pop("_id", None)
+    return review
+
+@api.get("/reviews")
+async def list_reviews(target_type: str, target_id: str):
+    return await db.reviews.find({"target_type": target_type, "target_id": target_id}, {"_id": 0}).sort("created_at", -1).to_list(200)
+
+# ============ RECIPES ============
+@api.get("/recipes")
+async def list_recipes(category: Optional[str] = None, q: Optional[str] = None):
+    query = {}
+    if category: query["category"] = category
+    if q: query["$or"] = [{"name": {"$regex": q, "$options": "i"}}, {"name_ar": {"$regex": q, "$options": "i"}}]
+    return await db.recipes.find(query, {"_id": 0}).to_list(200)
+
+@api.get("/recipes/{rid}")
+async def get_recipe(rid: str):
+    r = await db.recipes.find_one({"id": rid}, {"_id": 0})
+    if not r: raise HTTPException(404, "Not found")
+    products = []
+    if r.get("related_product_ids"):
+        products = await db.products.find({"id": {"$in": r["related_product_ids"]}}, {"_id": 0}).to_list(50)
+    return {"recipe": r, "related_products": products}
+
+@api.post("/recipes")
+async def create_recipe(data: RecipeCreate, user = Depends(get_current_user)):
+    if user["role"] not in ["admin", "vendor"]:
+        raise HTTPException(403, "Forbidden")
+    rid = str(uuid.uuid4())
+    doc = {"id": rid, "author_id": user["id"], "author_name": user["full_name"],
+           **data.dict(), "created_at": datetime.now(timezone.utc).isoformat()}
+    await db.recipes.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
 
 # ============ COMPLIANCE ============
 @api.post("/compliance/submit")
@@ -342,13 +444,13 @@ async def submit_compliance(data: ComplianceSubmission):
            "status": "new", "created_at": datetime.now(timezone.utc).isoformat()}
     await db.compliance_submissions.insert_one(doc)
     doc.pop("_id", None)
-    return {"success": True, "id": doc["id"], "message": "Submission received. Our compliance team will respond within 24 hours."}
+    return {"success": True, "id": doc["id"], "message": "Submission received."}
 
 @api.get("/compliance/submissions")
 async def list_compliance(user = Depends(admin_only)):
     return await db.compliance_submissions.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
 
-# ============ AI NUTRITION ANALYZER ============
+# ============ AI NUTRITION ============
 @api.post("/ai/analyze-nutrition")
 async def analyze_nutrition(data: NutritionAnalyzeRequest, user = Depends(get_current_user)):
     try:
@@ -384,6 +486,8 @@ async def admin_stats(user = Depends(admin_only)):
         "vendors": await db.vendors.count_documents({}),
         "products": await db.products.count_documents({}),
         "orders": await db.orders.count_documents({}),
+        "recipes": await db.recipes.count_documents({}),
+        "reviews": await db.reviews.count_documents({}),
         "compliance_submissions": await db.compliance_submissions.count_documents({}),
         "revenue": revenue_agg[0]["revenue"] if revenue_agg else 0
     }
@@ -401,105 +505,180 @@ async def admin_orders(user = Depends(admin_only)):
 async def seed_data():
     if await db.users.count_documents({}) > 0:
         return {"message": "Already seeded"}
-    # Admin
     admin_id = str(uuid.uuid4())
     await db.users.insert_one({
-        "id": admin_id, "email": "admin@taghdiya.com", "full_name": "Platform Admin",
+        "id": admin_id, "email": "admin@tayyib.com", "full_name": "Platform Admin",
         "role": "admin", "phone": "+1000000000",
         "password_hash": hash_password("Admin@2026"),
         "created_at": datetime.now(timezone.utc).isoformat()
     })
-    # Vendor user
     v_uid = str(uuid.uuid4())
     await db.users.insert_one({
-        "id": v_uid, "email": "vendor@taghdiya.com", "full_name": "Demo Vendor",
+        "id": v_uid, "email": "vendor@tayyib.com", "full_name": "Demo Vendor",
         "role": "vendor", "phone": "+1234567890",
         "password_hash": hash_password("Vendor@2026"),
         "created_at": datetime.now(timezone.utc).isoformat()
     })
-    # Customer
     c_uid = str(uuid.uuid4())
     await db.users.insert_one({
-        "id": c_uid, "email": "customer@taghdiya.com", "full_name": "Sara Customer",
+        "id": c_uid, "email": "customer@tayyib.com", "full_name": "Sara Customer",
         "role": "customer", "phone": "+1987654321",
         "password_hash": hash_password("Customer@2026"),
         "created_at": datetime.now(timezone.utc).isoformat()
     })
 
     vendors_data = [
-        {"name": "Green Earth Farm", "name_ar": "مزرعة الأرض الخضراء", "type": "farm",
-         "description": "Organic farm-fresh produce from family-owned land",
-         "description_ar": "منتجات طازجة عضوية من مزرعة عائلية",
-         "logo_url": "https://images.unsplash.com/photo-1500595046743-cd271d694d30?w=200",
-         "cover_url": "https://images.unsplash.com/photo-1500595046743-cd271d694d30?w=1200",
-         "country": "Egypt", "city": "Fayoum", "verified": True, "rating": 4.8},
-        {"name": "Artisan Bakery", "name_ar": "مخبز الحرفيين", "type": "bakery",
-         "description": "Sourdough and natural breads, no preservatives",
-         "description_ar": "خبز طبيعي بالعجين المخمر بدون مواد حافظة",
-         "logo_url": "https://images.unsplash.com/photo-1509440159596-0249088772ff?w=200",
-         "cover_url": "https://images.unsplash.com/photo-1509440159596-0249088772ff?w=1200",
-         "country": "UAE", "city": "Dubai", "verified": True, "rating": 4.9},
-        {"name": "Pure Foods Market", "name_ar": "سوق الطعام النقي", "type": "supermarket",
-         "description": "Curated supermarket with clean-label products only",
-         "description_ar": "سوبر ماركت يقدم منتجات نظيفة فقط",
-         "logo_url": "https://images.unsplash.com/photo-1542838132-92c53300491e?w=200",
-         "cover_url": "https://images.unsplash.com/photo-1542838132-92c53300491e?w=1200",
-         "country": "Saudi Arabia", "city": "Riyadh", "verified": True, "rating": 4.7},
-        {"name": "Nature Store", "name_ar": "متجر الطبيعة", "type": "store",
-         "description": "Specialty store for honey, dates, nuts and oils",
-         "description_ar": "متجر متخصص للعسل والتمر والمكسرات والزيوت",
-         "logo_url": "https://images.unsplash.com/photo-1604742763104-86fdb7ed79bf?w=200",
-         "cover_url": "https://images.unsplash.com/photo-1604742763104-86fdb7ed79bf?w=1200",
-         "country": "Jordan", "city": "Amman", "verified": False, "rating": 4.6}
+        {"name": "Olive Grove Farm", "name_ar": "مزرعة بستان الزيتون", "type": "farm",
+         "description": "Cold-pressed olive oils, fresh fruits, and free-range produce",
+         "description_ar": "زيت زيتون بكر، فواكه طازجة، ومنتجات بلدية",
+         "logo_url": "https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?w=300",
+         "cover_url": "https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?w=1600",
+         "country": "Palestine", "city": "Jenin", "verified": True, "rating": 4.9},
+        {"name": "Whole Grain Bakery", "name_ar": "مخبز الحبة الكاملة", "type": "bakery",
+         "description": "Stone-milled whole grain breads with no preservatives",
+         "description_ar": "خبز الحبة الكاملة الطبيعي بدون مواد حافظة",
+         "logo_url": "https://images.unsplash.com/photo-1586444248902-2f64eddc13df?w=300",
+         "cover_url": "https://images.unsplash.com/photo-1586444248902-2f64eddc13df?w=1600",
+         "country": "UAE", "city": "Dubai", "verified": True, "rating": 4.8},
+        {"name": "Blue Sea Fish Market", "name_ar": "سوق البحر للأسماك", "type": "supermarket",
+         "description": "Fresh wild-caught fish and premium seafood, daily delivery",
+         "description_ar": "أسماك بحرية طازجة ومأكولات بحرية ممتازة يومياً",
+         "logo_url": "https://images.unsplash.com/photo-1559827260-dc66d52bef19?w=300",
+         "cover_url": "https://images.unsplash.com/photo-1535140728325-a4d3707eee94?w=1600",
+         "country": "Saudi Arabia", "city": "Jeddah", "verified": True, "rating": 4.7},
+        {"name": "Halal Premium Meats", "name_ar": "اللحوم الفاخرة الحلال", "type": "store",
+         "description": "Pasture-raised lamb, beef, and free-range chicken - 100% halal",
+         "description_ar": "لحم ضأن، عجل ودجاج بلدي 100% حلال",
+         "logo_url": "https://images.unsplash.com/photo-1607623814075-e51df1bdc82f?w=300",
+         "cover_url": "https://images.unsplash.com/photo-1607623814075-e51df1bdc82f?w=1600",
+         "country": "Jordan", "city": "Amman", "verified": True, "rating": 4.9}
     ]
-
+    # (name, name_ar, retail, wholesale, cal, protein, carbs, fat, quality, category, image)
     products_seed = [
-        ("Organic Tomatoes", "طماطم عضوية", 3.50, 2.00, 22, 1.1, 4.5, 0.3, 9, "vegetables",
-         "https://images.unsplash.com/photo-1546470427-e26264be0b0d?w=600"),
-        ("Free-Range Eggs (12pc)", "بيض بلدي 12 حبة", 6.00, 4.50, 155, 13, 1.1, 11, 10, "dairy",
-         "https://images.unsplash.com/photo-1582722872445-44dc5f7e3c8f?w=600"),
-        ("Raw Honey 500g", "عسل خام 500غ", 18.00, 14.00, 304, 0.3, 82, 0, 10, "pantry",
-         "https://images.unsplash.com/photo-1587049352846-4a222e784d38?w=600"),
-        ("Sourdough Bread", "خبز عجين مخمر", 5.50, 4.00, 250, 8, 50, 1.5, 8, "bakery",
-         "https://images.unsplash.com/photo-1509440159596-0249088772ff?w=600"),
-        ("Whole Grain Loaf", "خبز قمح كامل", 4.00, 3.00, 247, 13, 41, 4.2, 9, "bakery",
-         "https://images.unsplash.com/photo-1568471173242-461f0a730452?w=600"),
-        ("Medjool Dates 1kg", "تمر مجدول 1كغ", 22.00, 17.00, 277, 1.8, 75, 0.2, 9, "pantry",
-         "https://images.unsplash.com/photo-1601493700631-2b16ec4b4716?w=600"),
-        ("Mixed Nuts 500g", "مكسرات مشكلة 500غ", 15.00, 11.00, 607, 20, 21, 54, 8, "pantry",
-         "https://images.unsplash.com/photo-1599599810769-bcde5a160d32?w=600"),
-        ("Cold-Pressed Olive Oil 1L", "زيت زيتون بكر 1لتر", 28.00, 22.00, 884, 0, 0, 100, 10, "pantry",
-         "https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?w=600"),
-        ("Fresh Spinach 500g", "سبانخ طازجة 500غ", 2.50, 1.50, 23, 2.9, 3.6, 0.4, 10, "vegetables",
-         "https://images.unsplash.com/photo-1576045057995-568f588f82fb?w=600"),
-        ("Farm Yogurt 1kg", "زبادي بلدي 1كغ", 5.50, 4.00, 59, 10, 3.6, 0.4, 9, "dairy",
-         "https://images.unsplash.com/photo-1571212515416-fef01fc43637?w=600")
+        # Olive Grove Farm
+        ("Cold-Pressed Olive Oil 1L", "زيت زيتون بكر 1لتر", 28.0, 22.0, 884, 0, 0, 100, 10, "oils",
+         "https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?w=800"),
+        ("Fresh Apples 1kg", "تفاح طازج 1كغ", 4.5, 3.0, 52, 0.3, 14, 0.2, 10, "fruits",
+         "https://images.unsplash.com/photo-1568702846914-96b305d2aaeb?w=800"),
+        ("Pomegranate 2kg", "رمان 2كغ", 12.0, 9.0, 83, 1.7, 19, 1.2, 10, "fruits",
+         "https://images.unsplash.com/photo-1541344999736-83eca272f6fc?w=800"),
+        # Whole Grain Bakery
+        ("Whole Grain Bread", "خبز الحبة الكاملة", 4.0, 3.0, 247, 13, 41, 4.2, 9, "bakery",
+         "https://images.unsplash.com/photo-1586444248902-2f64eddc13df?w=800"),
+        ("Sourdough Boule", "خبز عجين مخمر", 5.5, 4.0, 250, 8, 50, 1.5, 8, "bakery",
+         "https://images.unsplash.com/photo-1509440159596-0249088772ff?w=800"),
+        ("Rye Loaf", "خبز الجاودار", 4.5, 3.5, 259, 8.5, 48, 3.3, 9, "bakery",
+         "https://images.unsplash.com/photo-1568471173242-461f0a730452?w=800"),
+        # Blue Sea Fish Market
+        ("Fresh Salmon Fillet", "فيليه سلمون طازج", 24.0, 18.0, 208, 20, 0, 13, 10, "seafood",
+         "https://images.unsplash.com/photo-1535140728325-a4d3707eee94?w=800"),
+        ("Sea Bass Whole", "قاروص كامل", 18.0, 14.0, 124, 24, 0, 2.5, 10, "seafood",
+         "https://images.unsplash.com/photo-1559827260-dc66d52bef19?w=800"),
+        ("Wild Shrimp 500g", "روبيان بحري 500غ", 22.0, 17.0, 99, 24, 0.2, 0.3, 10, "seafood",
+         "https://images.unsplash.com/photo-1565680018434-b513d5e5fd47?w=800"),
+        # Halal Premium Meats
+        ("Pasture-Raised Lamb 1kg", "لحم خروف بلدي 1كغ", 32.0, 25.0, 294, 25, 0, 21, 10, "meat",
+         "https://images.unsplash.com/photo-1607623814075-e51df1bdc82f?w=800"),
+        ("Free-Range Chicken Whole", "دجاج بلدي كامل", 18.0, 14.0, 215, 18, 0, 15, 10, "meat",
+         "https://images.unsplash.com/photo-1604503468506-a8da13d82791?w=800"),
+        ("Grass-Fed Beef 1kg", "لحم بقر مرعى 1كغ", 28.0, 22.0, 250, 26, 0, 17, 10, "meat",
+         "https://images.unsplash.com/photo-1603048719539-9ecb4aa395e3?w=800"),
+        ("Raw Honey 500g", "عسل خام 500غ", 18.0, 14.0, 304, 0.3, 82, 0, 10, "pantry",
+         "https://images.unsplash.com/photo-1587049352846-4a222e784d38?w=800"),
+        ("Medjool Dates 1kg", "تمر مجدول 1كغ", 22.0, 17.0, 277, 1.8, 75, 0.2, 10, "pantry",
+         "https://images.unsplash.com/photo-1601493700631-2b16ec4b4716?w=800"),
+        ("Mixed Nuts 500g", "مكسرات مشكلة 500غ", 15.0, 11.0, 607, 20, 21, 54, 9, "pantry",
+         "https://images.unsplash.com/photo-1605333396915-47ed6b68a00e?w=800"),
+        ("Free-Range Eggs (12pc)", "بيض بلدي 12 حبة", 6.0, 4.5, 155, 13, 1.1, 11, 10, "dairy",
+         "https://images.unsplash.com/photo-1582722872445-44dc5f7e3c8f?w=800"),
     ]
 
-    for i, vd in enumerate(vendors_data):
-        v = Vendor(owner_id=v_uid, **vd)
+    vendor_ids = []
+    for vd in vendors_data:
+        v = Vendor(owner_id=v_uid, **vd, gallery=[vd["cover_url"]])
         await db.vendors.insert_one(v.dict())
-        # Assign 2-3 products per vendor
-        start = (i * 3) % len(products_seed)
-        for j in range(3):
-            pd = products_seed[(start + j) % len(products_seed)]
-            p = Product(
-                vendor_id=v.id, name=pd[0], name_ar=pd[1],
-                description=f"Premium quality {pd[0]} sourced naturally",
-                description_ar=f"{pd[1]} بجودة عالية من مصادر طبيعية",
-                image_url=pd[10], retail_price=pd[2], wholesale_price=pd[3],
-                wholesale_min_qty=10, stock=100,
-                calories_per_100g=pd[4], protein_g=pd[5], carbs_g=pd[6], fat_g=pd[7],
-                quality_grade=pd[8], category=pd[9]
-            )
-            await db.products.insert_one(p.dict())
+        vendor_ids.append(v.id)
 
-    return {"message": "Seeded successfully", "admin_email": "admin@taghdiya.com",
-            "admin_password": "Admin@2026"}
+    product_ids_by_idx = []
+    for i, pd in enumerate(products_seed):
+        # assign products to vendors (3-4 per vendor in order)
+        vendor_idx = min(i // 3, len(vendor_ids) - 1)
+        if i >= 12:  # last batch goes to meat vendor
+            vendor_idx = 3
+        p = Product(
+            vendor_id=vendor_ids[vendor_idx], name=pd[0], name_ar=pd[1],
+            description=f"Premium quality {pd[0]}, naturally sourced and traceable",
+            description_ar=f"{pd[1]} بجودة عالية من مصادر طبيعية وموثقة",
+            image_url=pd[10], gallery=[pd[10]],
+            retail_price=pd[2], wholesale_price=pd[3], wholesale_min_qty=10, stock=100,
+            calories_per_100g=pd[4], protein_g=pd[5], carbs_g=pd[6], fat_g=pd[7],
+            quality_grade=pd[8], category=pd[9]
+        )
+        await db.products.insert_one(p.dict())
+        product_ids_by_idx.append(p.id)
+
+    # Seed recipes
+    recipes_seed = [
+        {"name": "Mediterranean Salmon Bowl", "name_ar": "وعاء سلمون متوسطي",
+         "description": "Fresh salmon with olive oil and whole grain bread",
+         "description_ar": "سلمون طازج مع زيت الزيتون وخبز الحبة الكاملة",
+         "image_url": "https://images.unsplash.com/photo-1467003909585-2f8a72700288?w=1200",
+         "prep_minutes": 25, "servings": 2,
+         "ingredients": ["1 Salmon fillet (200g)", "2 tbsp Olive oil", "1 slice Whole grain bread", "Fresh herbs"],
+         "ingredients_ar": ["فيليه سلمون 200غ", "ملعقتان زيت زيتون", "شريحة خبز حبة كاملة", "أعشاب طازجة"],
+         "steps": ["Brush salmon with olive oil", "Pan-sear 4 min each side", "Toast the bread", "Serve with herbs and lemon"],
+         "steps_ar": ["ادهن السلمون بزيت الزيتون", "اقل في المقلاة 4 دقائق لكل جانب", "حمص الخبز", "قدم مع الأعشاب والليمون"],
+         "calories_per_serving": 420, "protein_g": 32, "carbs_g": 18, "fat_g": 25,
+         "related_product_ids": [product_ids_by_idx[6], product_ids_by_idx[0], product_ids_by_idx[3]],
+         "category": "main"},
+        {"name": "Honey Date Energy Balls", "name_ar": "كرات الطاقة بالعسل والتمر",
+         "description": "Natural energy snack with mixed nuts and dates",
+         "description_ar": "وجبة طاقة طبيعية بالمكسرات والتمر",
+         "image_url": "https://images.unsplash.com/photo-1601493700631-2b16ec4b4716?w=1200",
+         "prep_minutes": 15, "servings": 8,
+         "ingredients": ["200g Medjool dates", "100g Mixed nuts", "2 tbsp Raw honey", "1 tsp Cinnamon"],
+         "ingredients_ar": ["200غ تمر مجدول", "100غ مكسرات مشكلة", "2 ملعقة عسل خام", "ملعقة قرفة"],
+         "steps": ["Blend dates and nuts", "Add honey and cinnamon", "Form into balls", "Refrigerate 30 min"],
+         "steps_ar": ["اخلط التمر والمكسرات", "أضف العسل والقرفة", "شكل كرات", "ضع في الثلاجة 30 دقيقة"],
+         "calories_per_serving": 145, "protein_g": 3, "carbs_g": 23, "fat_g": 6,
+         "related_product_ids": [product_ids_by_idx[13], product_ids_by_idx[14], product_ids_by_idx[12]],
+         "category": "snack"},
+        {"name": "Lamb Tagine with Apples", "name_ar": "طاجن الخروف بالتفاح",
+         "description": "Slow-cooked lamb with pasture-raised meat and fresh apples",
+         "description_ar": "طاجن خروف مطهو ببطء بلحم بلدي وتفاح طازج",
+         "image_url": "https://images.unsplash.com/photo-1574484284002-952d92456975?w=1200",
+         "prep_minutes": 90, "servings": 4,
+         "ingredients": ["1kg Lamb cubes", "2 Apples sliced", "3 tbsp Olive oil", "Spices"],
+         "ingredients_ar": ["1كغ مكعبات خروف", "2 تفاحة شرائح", "3 ملاعق زيت زيتون", "بهارات"],
+         "steps": ["Brown lamb in olive oil", "Add spices and water", "Simmer 60 min", "Add apples last 15 min"],
+         "steps_ar": ["حمر الخروف في زيت الزيتون", "أضف البهارات والماء", "اطه 60 دقيقة", "أضف التفاح آخر 15 دقيقة"],
+         "calories_per_serving": 520, "protein_g": 38, "carbs_g": 22, "fat_g": 30,
+         "related_product_ids": [product_ids_by_idx[9], product_ids_by_idx[0], product_ids_by_idx[1]],
+         "category": "main"},
+        {"name": "Fresh Pomegranate Salad", "name_ar": "سلطة الرمان الطازجة",
+         "description": "Antioxidant-rich salad with whole grain croutons",
+         "description_ar": "سلطة غنية بمضادات الأكسدة مع قطع خبز كامل",
+         "image_url": "https://images.unsplash.com/photo-1541344999736-83eca272f6fc?w=1200",
+         "prep_minutes": 10, "servings": 2,
+         "ingredients": ["1 Pomegranate", "Mixed greens", "2 tbsp Olive oil", "Rye bread croutons"],
+         "ingredients_ar": ["1 رمانة", "خضروات ورقية", "2 ملعقة زيت زيتون", "قطع خبز جاودار"],
+         "steps": ["Extract pomegranate seeds", "Toss with greens", "Dress with olive oil", "Top with rye croutons"],
+         "steps_ar": ["استخرج حبات الرمان", "اخلط مع الخضروات", "تبل بزيت الزيتون", "أضف قطع الجاودار فوقها"],
+         "calories_per_serving": 195, "protein_g": 4, "carbs_g": 28, "fat_g": 9,
+         "related_product_ids": [product_ids_by_idx[2], product_ids_by_idx[0], product_ids_by_idx[5]],
+         "category": "salad"},
+    ]
+    for r in recipes_seed:
+        doc = {"id": str(uuid.uuid4()), "author_id": admin_id, "author_name": "Tayyib Kitchen", **r,
+               "created_at": datetime.now(timezone.utc).isoformat()}
+        await db.recipes.insert_one(doc)
+
+    return {"message": "Seeded successfully",
+            "admin_email": "admin@tayyib.com", "admin_password": "Admin@2026"}
 
 @api.get("/")
 async def root():
-    return {"message": "Taghdiya Platform API", "version": "1.0"}
+    return {"message": "Tayyib Platform API", "version": "2.0"}
 
 app.include_router(api)
 app.add_middleware(CORSMiddleware, allow_credentials=True, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
@@ -510,8 +689,6 @@ logger = logging.getLogger(__name__)
 async def startup():
     if await db.users.count_documents({}) == 0:
         logger.info("Auto-seeding initial data...")
-        from fastapi.testclient import TestClient
-        # Trigger seed inline
         try:
             await seed_data()
         except Exception as e:

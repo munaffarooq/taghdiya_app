@@ -7,6 +7,8 @@ import { useI18n } from '../../src/i18n';
 import { useAuth } from '../../src/auth';
 import { useCart } from '../../src/cart';
 import { colors, radius, space } from '../../src/theme';
+import Reviews from '../../components/Reviews';
+import Gallery from '../../components/Gallery';
 
 export default function ProductDetail() {
   const router = useRouter();
@@ -23,6 +25,7 @@ export default function ProductDetail() {
   const p = data.product;
   const price = wholesale && p.wholesale_price > 0 ? p.wholesale_price : p.retail_price;
   const minQty = wholesale ? p.wholesale_min_qty : 1;
+  const galleryImages = (p.gallery && p.gallery.length) ? p.gallery : [p.image_url];
 
   const addToCart = () => {
     if (qty < minQty) { Alert.alert('Min qty', `${t('minQty')}: ${minQty}`); return; }
@@ -35,7 +38,7 @@ export default function ProductDetail() {
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }} edges={['bottom']}>
       <ScrollView>
         <View style={{ position: 'relative' }}>
-          <Image source={{ uri: p.image_url }} style={{ width: '100%', height: 320 }} />
+          <Gallery images={galleryImages} video={p.video_url} />
           <TouchableOpacity testID="back-btn" onPress={() => router.back()} style={styles.backFloat}>
             <Ionicons name={isRTL ? 'chevron-forward' : 'chevron-back'} size={22} color={colors.text} />
           </TouchableOpacity>
@@ -47,11 +50,16 @@ export default function ProductDetail() {
               <Text style={styles.gradeTxt}>{p.quality_grade}/10</Text>
             </View>
             <Text style={styles.cat}>{p.category}</Text>
+            {p.rating > 0 && (
+              <View style={[{ flexDirection: 'row', alignItems: 'center', gap: 4 }]}>
+                <Ionicons name="star" size={14} color={colors.accent} />
+                <Text style={[styles.cat, { color: colors.text }]}>{p.rating.toFixed(1)} ({p.review_count})</Text>
+              </View>
+            )}
           </View>
           <Text style={styles.name}>{lang === 'ar' && p.name_ar ? p.name_ar : p.name}</Text>
           <Text style={styles.desc}>{lang === 'ar' && p.description_ar ? p.description_ar : p.description}</Text>
 
-          {/* Nutrition */}
           <Text style={styles.section}>{t('calories')} ({t('perHundredG')})</Text>
           <View style={[styles.nutriGrid, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
             <View style={styles.nBox}><Text style={styles.nVal}>{p.calories_per_100g}</Text><Text style={styles.nLbl}>{t('calories')}</Text></View>
@@ -60,8 +68,7 @@ export default function ProductDetail() {
             <View style={styles.nBox}><Text style={styles.nVal}>{p.fat_g}g</Text><Text style={styles.nLbl}>{t('fat')}</Text></View>
           </View>
 
-          {/* Retail / Wholesale Toggle */}
-          <Text style={styles.section}>{t('paymentMethod') /* repurpose label */ === t('paymentMethod') ? `${t('retail')} / ${t('wholesale')}` : ''}</Text>
+          <Text style={styles.section}>{`${t('retail')} / ${t('wholesale')}`}</Text>
           <View style={[styles.toggleRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
             <TouchableOpacity testID="retail-toggle" style={[styles.toggle, !wholesale && styles.toggleActive]} onPress={() => { setWholesale(false); setQty(1); }}>
               <Text style={[styles.toggleTxt, !wholesale && styles.toggleTxtActive]}>{t('retail')}</Text>
@@ -74,7 +81,6 @@ export default function ProductDetail() {
             </TouchableOpacity>}
           </View>
 
-          {/* Qty */}
           <View style={[styles.qtyRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
             <TouchableOpacity testID="qty-minus" style={styles.qtyBtn} onPress={() => setQty(Math.max(minQty, qty - 1))}><Text style={styles.qtyBtnTxt}>−</Text></TouchableOpacity>
             <Text style={styles.qtyNum}>{qty}</Text>
@@ -86,6 +92,8 @@ export default function ProductDetail() {
             <Ionicons name="bag-add" size={18} color={colors.primaryText} />
             <Text style={styles.addBtnTxt}>{t('addToCart')}</Text>
           </TouchableOpacity>
+
+          <Reviews targetType="product" targetId={p.id} />
         </View>
       </ScrollView>
     </SafeAreaView>

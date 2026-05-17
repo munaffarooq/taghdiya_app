@@ -1,0 +1,226 @@
+// Vendor dashboard: create store if none, manage existing store products
+import React, { useEffect, useState } from 'react';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput, Alert, ActivityIndicator, Image } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useRouter } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import { useI18n } from '../src/i18n';
+import { useAuth } from '../src/auth';
+import { colors, radius, space } from '../src/theme';
+
+type Mode = 'overview' | 'create-store' | 'add-product';
+const VTYPES = ['store', 'bakery', 'supermarket', 'farm'];
+
+export default function VendorDashboard() {
+  const router = useRouter();
+  const { t, isRTL } = useI18n();
+  const { user, api } = useAuth();
+  const [mode, setMode] = useState<Mode>('overview');
+  const [loading, setLoading] = useState(true);
+  const [myVendor, setMyVendor] = useState<any>(null);
+  const [products, setProducts] = useState<any[]>([]);
+
+  // Store form
+  const [store, setStore] = useState({ name: '', name_ar: '', type: 'store', description: '', city: '', country: '', cover_url: '', logo_url: '', video_url: '' });
+  // Product form
+  const [prod, setProd] = useState({ name: '', name_ar: '', retail_price: '', wholesale_price: '', wholesale_min_qty: '10', stock: '100', calories_per_100g: '0', protein_g: '0', carbs_g: '0', fat_g: '0', quality_grade: '8', category: '', image_url: '', video_url: '', description: '' });
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!user) { router.replace('/auth/login'); return; }
+    if (user.role !== 'vendor' && user.role !== 'admin') { router.replace('/'); return; }
+    load();
+  }, [user]);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const vs = await api('/my/vendors');
+      if (vs.length > 0) {
+        setMyVendor(vs[0]);
+        const ps = await api(`/products?vendor_id=${vs[0].id}`);
+        setProducts(ps);
+      }
+    } catch {}
+    setLoading(false);
+  };
+
+  const createStore = async () => {
+    if (!store.name || !store.city || !store.country) { Alert.alert('!', 'Name, city and country required'); return; }
+    setSubmitting(true);
+    try {
+      const v = await api('/vendors', { method: 'POST', body: store });
+      setMyVendor(v); setMode('overview');
+      Alert.alert('✓', 'Store created');
+    } catch (e: any) { Alert.alert('Error', e.message); }
+    setSubmitting(false);
+  };
+
+  const addProduct = async () => {
+    if (!prod.name || !prod.retail_price) { Alert.alert('!', 'Name and price required'); return; }
+    setSubmitting(true);
+    try {
+      const payload = { ...prod, vendor_id: myVendor.id,
+        retail_price: parseFloat(prod.retail_price) || 0,
+        wholesale_price: parseFloat(prod.wholesale_price) || 0,
+        wholesale_min_qty: parseInt(prod.wholesale_min_qty) || 10,
+        stock: parseInt(prod.stock) || 0,
+        calories_per_100g: parseFloat(prod.calories_per_100g) || 0,
+        protein_g: parseFloat(prod.protein_g) || 0,
+        carbs_g: parseFloat(prod.carbs_g) || 0,
+        fat_g: parseFloat(prod.fat_g) || 0,
+        quality_grade: parseInt(prod.quality_grade) || 5,
+      };
+      await api('/products', { method: 'POST', body: payload });
+      setProd({ ...prod, name: '', name_ar: '', retail_price: '', wholesale_price: '', image_url: '', description: '' });
+      setMode('overview'); load();
+      Alert.alert('✓', 'Product added');
+    } catch (e: any) { Alert.alert('Error', e.message); }
+    setSubmitting(false);
+  };
+
+  const removeProduct = async (pid: string) => {
+    if (!confirm('Delete?')) return;
+    try { await api(`/products/${pid}`, { method: 'DELETE' }); load(); } catch (e: any) { Alert.alert('Error', e.message); }
+  };
+
+  if (!user) return null;
+
+  return (
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
+      <View style={[styles.header, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+        <TouchableOpacity testID="back-btn" onPress={() => mode === 'overview' ? router.back() : setMode('overview')} style={styles.iconBtn}><Ionicons name={isRTL ? 'chevron-forward' : 'chevron-back'} size={22} color={colors.text} /></TouchableOpacity>
+        <Text style={styles.title}>{t('vendorDashboard')}</Text><View style={{ width: 40 }} />
+      </View>
+
+      <ScrollView contentContainerStyle={{ padding: space.lg, paddingBottom: 60 }}>
+        {loading ? <ActivityIndicator color={colors.primary} /> :
+         mode === 'overview' ? (
+          <>
+            {!myVendor ? (
+              <View style={styles.empty}>
+                <Ionicons name="storefront-outline" size={64} color={colors.textMuted} />
+                <Text style={styles.emptyTxt}>No store yet</Text>
+                <TouchableOpacity testID="open-create-store" style={styles.btn} onPress={() => setMode('create-store')}>
+                  <Ionicons name="add-circle" size={18} color={colors.primaryText} />
+                  <Text style={styles.btnTxt}>{t('createStore')}</Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <>
+                <View style={styles.storeCard}>
+                  {myVendor.cover_url ? <Image source={{ uri: myVendor.cover_url }} style={styles.storeCover} /> : null}
+                  <View style={{ padding: space.md }}>
+                    <Text style={styles.storeName}>{myVendor.name}</Text>
+                    <Text style={styles.storeMeta}>{myVendor.type} • {myVendor.city}, {myVendor.country}</Text>
+                    <Text style={styles.storeMeta}>⭐ {myVendor.rating?.toFixed(1) || '—'} ({myVendor.review_count || 0})</Text>
+                  </View>
+                </View>
+
+                <View style={[{ flexDirection: isRTL ? 'row-reverse' : 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: space.lg }]}>
+                  <Text style={styles.section}>{t('products')} ({products.length})</Text>
+                  <TouchableOpacity testID="open-add-product" style={styles.smallBtn} onPress={() => setMode('add-product')}>
+                    <Ionicons name="add" size={16} color={colors.primaryText} />
+                    <Text style={styles.smallBtnTxt}>{t('addProduct')}</Text>
+                  </TouchableOpacity>
+                </View>
+
+                {products.map((p: any) => (
+                  <View key={p.id} style={[styles.pRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]} testID={`my-product-${p.id}`}>
+                    <Image source={{ uri: p.image_url }} style={styles.pImg} />
+                    <View style={{ flex: 1, padding: 10 }}>
+                      <Text style={styles.pName}>{p.name}</Text>
+                      <Text style={styles.pMeta}>${p.retail_price} • Stock: {p.stock}</Text>
+                    </View>
+                    <TouchableOpacity testID={`del-${p.id}`} onPress={() => removeProduct(p.id)} style={{ padding: 10 }}>
+                      <Ionicons name="trash" size={16} color={colors.danger} />
+                    </TouchableOpacity>
+                  </View>
+                ))}
+              </>
+            )}
+          </>
+        ) : mode === 'create-store' ? (
+          <>
+            <Text style={styles.section}>{t('createStore')}</Text>
+            <TextInput testID="store-name" placeholder={t('storeName')} placeholderTextColor={colors.textMuted} style={styles.input} value={store.name} onChangeText={(v) => setStore({ ...store, name: v })} />
+            <TextInput testID="store-name-ar" placeholder={t('storeNameAr')} placeholderTextColor={colors.textMuted} style={styles.input} value={store.name_ar} onChangeText={(v) => setStore({ ...store, name_ar: v })} />
+            <Text style={styles.lbl}>{t('storeType')}</Text>
+            <View style={[styles.typeRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+              {VTYPES.map((tp) => (
+                <TouchableOpacity key={tp} testID={`type-${tp}`} style={[styles.typeBtn, store.type === tp && styles.typeActive]} onPress={() => setStore({ ...store, type: tp })}>
+                  <Text style={[styles.typeTxt, store.type === tp && { color: colors.primaryText }]}>{tp}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <TextInput testID="store-desc" placeholder={t('storeDescription')} placeholderTextColor={colors.textMuted} style={[styles.input, { minHeight: 80 }]} multiline value={store.description} onChangeText={(v) => setStore({ ...store, description: v })} />
+            <TextInput testID="store-city" placeholder={t('storeCity')} placeholderTextColor={colors.textMuted} style={styles.input} value={store.city} onChangeText={(v) => setStore({ ...store, city: v })} />
+            <TextInput testID="store-country" placeholder={t('storeCountry')} placeholderTextColor={colors.textMuted} style={styles.input} value={store.country} onChangeText={(v) => setStore({ ...store, country: v })} />
+            <TextInput testID="store-cover" placeholder="Cover image URL" placeholderTextColor={colors.textMuted} style={styles.input} value={store.cover_url} onChangeText={(v) => setStore({ ...store, cover_url: v })} />
+            <TextInput testID="store-video" placeholder={t('videoUrl')} placeholderTextColor={colors.textMuted} style={styles.input} value={store.video_url} onChangeText={(v) => setStore({ ...store, video_url: v })} />
+            <TouchableOpacity testID="submit-store" style={styles.btn} onPress={createStore} disabled={submitting}>
+              <Text style={styles.btnTxt}>{submitting ? '...' : t('save')}</Text>
+            </TouchableOpacity>
+          </>
+        ) : (
+          <>
+            <Text style={styles.section}>{t('addProduct')}</Text>
+            <TextInput testID="p-name" placeholder={t('productName')} placeholderTextColor={colors.textMuted} style={styles.input} value={prod.name} onChangeText={(v) => setProd({ ...prod, name: v })} />
+            <TextInput testID="p-name-ar" placeholder="اسم المنتج (عربي)" placeholderTextColor={colors.textMuted} style={styles.input} value={prod.name_ar} onChangeText={(v) => setProd({ ...prod, name_ar: v })} />
+            <TextInput testID="p-desc" placeholder={t('storeDescription')} placeholderTextColor={colors.textMuted} style={[styles.input, { minHeight: 70 }]} multiline value={prod.description} onChangeText={(v) => setProd({ ...prod, description: v })} />
+            <TextInput testID="p-image" placeholder={t('imageUrl')} placeholderTextColor={colors.textMuted} style={styles.input} value={prod.image_url} onChangeText={(v) => setProd({ ...prod, image_url: v })} />
+            <TextInput testID="p-video" placeholder={t('videoUrl')} placeholderTextColor={colors.textMuted} style={styles.input} value={prod.video_url} onChangeText={(v) => setProd({ ...prod, video_url: v })} />
+            <View style={[styles.row2, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+              <TextInput testID="p-retail" placeholder={t('retailPrice')} keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.retail_price} onChangeText={(v) => setProd({ ...prod, retail_price: v })} />
+              <TextInput testID="p-wholesale" placeholder={t('wholesalePrice')} keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.wholesale_price} onChangeText={(v) => setProd({ ...prod, wholesale_price: v })} />
+            </View>
+            <View style={[styles.row2, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+              <TextInput testID="p-stock" placeholder={t('stock')} keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.stock} onChangeText={(v) => setProd({ ...prod, stock: v })} />
+              <TextInput testID="p-category" placeholder="Category" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.category} onChangeText={(v) => setProd({ ...prod, category: v })} />
+            </View>
+            <View style={[styles.row2, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+              <TextInput testID="p-cal" placeholder={`${t('calories')}/100g`} keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.calories_per_100g} onChangeText={(v) => setProd({ ...prod, calories_per_100g: v })} />
+              <TextInput testID="p-grade" placeholder={`${t('qualityGrade')} 1-10`} keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.quality_grade} onChangeText={(v) => setProd({ ...prod, quality_grade: v })} />
+            </View>
+            <View style={[styles.row2, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+              <TextInput testID="p-protein" placeholder="Protein g" keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.protein_g} onChangeText={(v) => setProd({ ...prod, protein_g: v })} />
+              <TextInput testID="p-carbs" placeholder="Carbs g" keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.carbs_g} onChangeText={(v) => setProd({ ...prod, carbs_g: v })} />
+              <TextInput testID="p-fat" placeholder="Fat g" keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.fat_g} onChangeText={(v) => setProd({ ...prod, fat_g: v })} />
+            </View>
+            <TouchableOpacity testID="submit-product" style={styles.btn} onPress={addProduct} disabled={submitting}>
+              <Text style={styles.btnTxt}>{submitting ? '...' : t('save')}</Text>
+            </TouchableOpacity>
+          </>
+        )}
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  header: { justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: space.lg, paddingVertical: space.md },
+  iconBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: colors.card, alignItems: 'center', justifyContent: 'center' },
+  title: { color: colors.text, fontSize: 18, fontWeight: '800' },
+  empty: { alignItems: 'center', gap: 14, paddingVertical: 40 },
+  emptyTxt: { color: colors.textDim },
+  btn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: colors.primary, paddingVertical: 14, borderRadius: radius.full, marginTop: space.md },
+  btnTxt: { color: colors.primaryText, fontWeight: '900', fontSize: 14 },
+  smallBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: colors.primary, paddingHorizontal: 12, paddingVertical: 6, borderRadius: radius.full },
+  smallBtnTxt: { color: colors.primaryText, fontWeight: '800', fontSize: 12 },
+  section: { color: colors.text, fontSize: 16, fontWeight: '800' },
+  storeCard: { backgroundColor: colors.card, borderRadius: radius.lg, overflow: 'hidden' },
+  storeCover: { width: '100%', height: 140 },
+  storeName: { color: colors.text, fontSize: 18, fontWeight: '800' },
+  storeMeta: { color: colors.textDim, fontSize: 12, marginTop: 2 },
+  pRow: { backgroundColor: colors.card, borderRadius: radius.md, overflow: 'hidden', marginBottom: 8, alignItems: 'center' },
+  pImg: { width: 60, height: 60 },
+  pName: { color: colors.text, fontWeight: '700', fontSize: 13 },
+  pMeta: { color: colors.textDim, fontSize: 11, marginTop: 2 },
+  input: { backgroundColor: colors.card, color: colors.text, padding: 12, borderRadius: radius.md, marginBottom: 8, fontSize: 14 },
+  lbl: { color: colors.textDim, fontSize: 12, marginTop: 4, marginBottom: 4 },
+  typeRow: { gap: 6, marginBottom: 8 },
+  typeBtn: { flex: 1, backgroundColor: colors.card, padding: 10, borderRadius: radius.md, alignItems: 'center' },
+  typeActive: { backgroundColor: colors.primary },
+  typeTxt: { color: colors.text, fontSize: 12, fontWeight: '700', textTransform: 'capitalize' },
+  row2: { gap: 6 },
+});

@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView, ImageBackground, Pressable } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, ScrollView, ImageBackground, Pressable, Image } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -15,11 +15,13 @@ export default function Index() {
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }} showsVerticalScrollIndicator={false}>
-        {/* Top Bar */}
         <View style={[styles.topbar, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
           <View style={[styles.brand, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-            <View style={styles.logoMark}><Text style={styles.logoMarkTxt}>T</Text></View>
-            <Text style={styles.brandTxt}>{t('appName')}</Text>
+            <View style={styles.logoMark}><Text style={styles.logoMarkTxt}>ط</Text></View>
+            <View>
+              <Text style={styles.brandTxt}>{t('appName')}</Text>
+              <Text style={styles.brandSub}>{lang === 'en' ? 'الطيّب' : 'Tayyib'}</Text>
+            </View>
           </View>
           <Pressable testID="lang-toggle-btn" onPress={() => change(lang === 'en' ? 'ar' : 'en')} style={styles.langBtn}>
             <Ionicons name="language" size={16} color={colors.text} />
@@ -27,10 +29,10 @@ export default function Index() {
           </Pressable>
         </View>
 
-        {/* Hero */}
         <ImageBackground
-          source={{ uri: 'https://images.unsplash.com/photo-1542838132-92c53300491e?w=1600' }}
-          style={styles.hero} imageStyle={{ borderRadius: radius.xl, opacity: 0.55 }}>
+          source={{ uri: 'https://images.unsplash.com/photo-1606787366850-de6330128bfc?w=1600' }}
+          style={styles.hero} imageStyle={{ borderRadius: radius.xl, opacity: 0.6 }}>
+          <View style={styles.heroOverlay} />
           <View style={styles.heroInner}>
             <View style={styles.pill}><Text style={styles.pillTxt}>{t('tagline')}</Text></View>
             <Text style={[styles.heroTitle, isRTL && { textAlign: 'right' }]}>{t('heroTitle')}</Text>
@@ -42,7 +44,6 @@ export default function Index() {
           </View>
         </ImageBackground>
 
-        {/* Compliance Hero Card - signature feature */}
         <TouchableOpacity testID="compliance-cta" style={styles.complianceCard} onPress={() => router.push('/compliance')}>
           <View style={{ flex: 1 }}>
             <View style={[styles.complianceTag, isRTL && { alignSelf: 'flex-end' }]}>
@@ -55,27 +56,33 @@ export default function Index() {
           <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={28} color={colors.primary} />
         </TouchableOpacity>
 
-        {/* Categories */}
         <Text style={[styles.section, isRTL && { textAlign: 'right' }]}>{t('categories')}</Text>
         <View style={[styles.catRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
           {([
-            { k: 'farm', label: t('farms'), icon: 'leaf' },
-            { k: 'bakery', label: t('bakeries'), icon: 'pizza' },
-            { k: 'supermarket', label: t('supermarkets'), icon: 'cart' },
-            { k: 'store', label: t('stores'), icon: 'storefront' },
+            { k: 'farm', label: t('farms'), icon: 'leaf', img: 'https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?w=400' },
+            { k: 'bakery', label: t('bakeries'), icon: 'restaurant', img: 'https://images.unsplash.com/photo-1586444248902-2f64eddc13df?w=400' },
+            { k: 'supermarket', label: t('supermarkets'), icon: 'fish', img: 'https://images.unsplash.com/photo-1535140728325-a4d3707eee94?w=400' },
+            { k: 'store', label: t('stores'), icon: 'restaurant', img: 'https://images.unsplash.com/photo-1607623814075-e51df1bdc82f?w=400' },
           ] as any).map((c: any) => (
             <TouchableOpacity testID={`cat-${c.k}`} key={c.k} style={styles.catCard}
               onPress={() => router.push({ pathname: '/marketplace', params: { type: c.k } })}>
-              <View style={styles.catIconWrap}>
-                <Ionicons name={c.icon} size={22} color={colors.primary} />
-              </View>
+              <Image source={{ uri: c.img }} style={styles.catImg} />
+              <View style={styles.catOverlay} />
               <Text style={styles.catTxt}>{c.label}</Text>
             </TouchableOpacity>
           ))}
         </View>
 
-        {/* Quick links */}
         <View style={{ paddingHorizontal: space.lg, gap: 12 }}>
+          <TouchableOpacity testID="recipes-cta" style={styles.linkCard} onPress={() => router.push('/recipes')}>
+            <Ionicons name="book" size={22} color={colors.accent} />
+            <View style={{ flex: 1, marginHorizontal: 12 }}>
+              <Text style={styles.linkTitle}>{t('recipes')}</Text>
+              <Text style={styles.linkSub}>{t('ingredients')} • {t('steps')} • {t('relatedProducts')}</Text>
+            </View>
+            <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={20} color={colors.textDim} />
+          </TouchableOpacity>
+
           <TouchableOpacity testID="ai-cta" style={styles.linkCard} onPress={() => router.push('/ai-coach')}>
             <Ionicons name="sparkles" size={22} color={colors.accent} />
             <View style={{ flex: 1, marginHorizontal: 12 }}>
@@ -103,6 +110,17 @@ export default function Index() {
             <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={20} color={colors.textDim} />
           </TouchableOpacity>
 
+          {user?.role === 'vendor' && (
+            <TouchableOpacity testID="vendor-dash-cta" style={[styles.linkCard, { borderColor: colors.accent, borderWidth: 1 }]} onPress={() => router.push('/vendor-dashboard')}>
+              <Ionicons name="storefront" size={22} color={colors.accent} />
+              <View style={{ flex: 1, marginHorizontal: 12 }}>
+                <Text style={styles.linkTitle}>{t('vendorDashboard')}</Text>
+                <Text style={styles.linkSub}>{t('myStore')} • {t('products')}</Text>
+              </View>
+              <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={20} color={colors.accent} />
+            </TouchableOpacity>
+          )}
+
           {user?.role === 'admin' && (
             <TouchableOpacity testID="admin-cta" style={[styles.linkCard, { borderColor: colors.primary, borderWidth: 1 }]} onPress={() => router.push('/admin')}>
               <Ionicons name="shield" size={22} color={colors.primary} />
@@ -122,12 +140,14 @@ export default function Index() {
 const styles = StyleSheet.create({
   topbar: { justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: space.lg, paddingVertical: space.md },
   brand: { alignItems: 'center', gap: 10 },
-  logoMark: { width: 36, height: 36, borderRadius: 12, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' },
-  logoMarkTxt: { color: colors.primaryText, fontWeight: '900', fontSize: 18 },
+  logoMark: { width: 42, height: 42, borderRadius: 14, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' },
+  logoMarkTxt: { color: colors.primaryText, fontWeight: '900', fontSize: 22 },
   brandTxt: { color: colors.text, fontSize: 22, fontWeight: '800', marginHorizontal: 8 },
+  brandSub: { color: colors.textMuted, fontSize: 11, marginHorizontal: 8 },
   langBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: colors.card, paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.full },
   langBtnTxt: { color: colors.text, fontSize: 13, fontWeight: '600' },
-  hero: { marginHorizontal: space.lg, height: 280, borderRadius: radius.xl, overflow: 'hidden', backgroundColor: '#1d2820', justifyContent: 'flex-end' },
+  hero: { marginHorizontal: space.lg, height: 320, borderRadius: radius.xl, overflow: 'hidden', backgroundColor: '#1d2820', justifyContent: 'flex-end' },
+  heroOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(14,20,16,0.55)', borderRadius: radius.xl },
   heroInner: { padding: space.lg, gap: 10 },
   pill: { alignSelf: 'flex-start', backgroundColor: 'rgba(159,232,112,0.18)', paddingHorizontal: 12, paddingVertical: 6, borderRadius: radius.full, borderWidth: 1, borderColor: colors.primary },
   pillTxt: { color: colors.primary, fontSize: 11, fontWeight: '700', letterSpacing: 0.5 },
@@ -142,9 +162,10 @@ const styles = StyleSheet.create({
   complianceSub: { color: colors.textDim, fontSize: 13, marginTop: 2 },
   section: { color: colors.text, fontSize: 18, fontWeight: '800', paddingHorizontal: space.lg, marginTop: space.xl, marginBottom: space.md },
   catRow: { paddingHorizontal: space.lg, gap: 10, marginBottom: space.lg },
-  catCard: { flex: 1, backgroundColor: colors.card, padding: 14, borderRadius: radius.md, alignItems: 'center', gap: 8 },
-  catIconWrap: { width: 44, height: 44, borderRadius: 14, backgroundColor: 'rgba(159,232,112,0.12)', alignItems: 'center', justifyContent: 'center' },
-  catTxt: { color: colors.text, fontSize: 12, fontWeight: '600' },
+  catCard: { flex: 1, height: 110, borderRadius: radius.md, overflow: 'hidden', position: 'relative' },
+  catImg: { ...StyleSheet.absoluteFillObject, width: '100%', height: '100%' },
+  catOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(14,20,16,0.55)' },
+  catTxt: { position: 'absolute', bottom: 8, left: 8, right: 8, color: colors.text, fontSize: 12, fontWeight: '800', textAlign: 'center' },
   linkCard: { backgroundColor: colors.card, padding: space.md, borderRadius: radius.md, flexDirection: 'row', alignItems: 'center' },
   linkTitle: { color: colors.text, fontSize: 15, fontWeight: '700' },
   linkSub: { color: colors.textDim, fontSize: 12, marginTop: 2 },

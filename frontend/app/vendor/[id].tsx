@@ -6,6 +6,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { useI18n } from '../../src/i18n';
 import { useAuth } from '../../src/auth';
 import { colors, radius, space } from '../../src/theme';
+import Reviews from '../../components/Reviews';
+import Gallery from '../../components/Gallery';
 
 export default function VendorDetail() {
   const router = useRouter();
@@ -18,12 +20,13 @@ export default function VendorDetail() {
 
   if (!data) return <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}><ActivityIndicator color={colors.primary} style={{ marginTop: 60 }} /></SafeAreaView>;
   const v = data.vendor;
+  const gallery = (v.gallery && v.gallery.length) ? v.gallery : [v.cover_url];
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }} edges={['bottom']}>
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
         <View style={styles.coverWrap}>
-          <Image source={{ uri: v.cover_url }} style={styles.cover} />
+          <Gallery images={gallery} video={v.video_url} />
           <TouchableOpacity testID="back-btn" onPress={() => router.back()} style={styles.backFloat}>
             <Ionicons name={isRTL ? 'chevron-forward' : 'chevron-back'} size={22} color={colors.text} />
           </TouchableOpacity>
