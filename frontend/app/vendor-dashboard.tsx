@@ -117,6 +117,20 @@ export default function VendorDashboard() {
                   </View>
                 </View>
 
+                {/* Vendor Tools: Plans + Ads */}
+                <View style={[{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 10, marginTop: space.md }]}>
+                  <TouchableOpacity testID="vendor-plans-link" style={styles.toolCard} onPress={() => router.push('/vendor-plans')}>
+                    <Ionicons name="diamond" size={22} color={colors.primary} />
+                    <Text style={styles.toolTitle}>{t('vendorPlans')}</Text>
+                    <Text style={styles.toolSub}>{t('upgrade')}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity testID="vendor-ads-link" style={styles.toolCard} onPress={() => router.push('/vendor/ads')}>
+                    <Ionicons name="megaphone" size={22} color={colors.accent} />
+                    <Text style={styles.toolTitle}>{t('myAds')}</Text>
+                    <Text style={styles.toolSub}>{t('advertiseWithUs')}</Text>
+                  </TouchableOpacity>
+                </View>
+
                 <View style={[{ flexDirection: isRTL ? 'row-reverse' : 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: space.lg }]}>
                   <Text style={styles.section}>{t('products')} ({products.length})</Text>
                   <TouchableOpacity testID="open-add-product" style={styles.smallBtn} onPress={() => setMode('add-product')}>
@@ -223,4 +237,7 @@ const styles = StyleSheet.create({
   typeActive: { backgroundColor: colors.primary },
   typeTxt: { color: colors.text, fontSize: 12, fontWeight: '700', textTransform: 'capitalize' },
   row2: { gap: 6 },
+  toolCard: { flex: 1, backgroundColor: colors.card, padding: space.md, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, gap: 4, alignItems: 'flex-start' },
+  toolTitle: { color: colors.text, fontWeight: '800', fontSize: 13, marginTop: 6 },
+  toolSub: { color: colors.textDim, fontSize: 11 },
 });

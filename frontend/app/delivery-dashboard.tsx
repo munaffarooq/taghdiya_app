@@ -47,7 +47,10 @@ export default function DeliveryDashboard() {
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
       <View style={[styles.header, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
         <TouchableOpacity testID="back-btn" onPress={() => router.back()} style={styles.iconBtn}><Ionicons name={isRTL ? 'chevron-forward' : 'chevron-back'} size={22} color={colors.text} /></TouchableOpacity>
-        <Text style={styles.title}>{t('deliveryDashboard')}</Text><View style={{ width: 40 }} />
+        <Text style={styles.title}>{t('deliveryDashboard')}</Text>
+        <TouchableOpacity testID="earnings-btn" onPress={() => router.push('/delivery/earnings')} style={[styles.iconBtn, { backgroundColor: colors.primary }]}>
+          <Ionicons name="wallet" size={18} color={colors.bg} />
+        </TouchableOpacity>
       </View>
 
       <View style={[styles.tabs, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>

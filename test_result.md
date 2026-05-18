@@ -101,3 +101,129 @@
 #====================================================================================================
 # Testing Data - Main Agent and testing sub agent both should log testing data below this section
 #====================================================================================================
+
+user_problem_statement: "Comprehensive nutrition and food platform (Tayyib/الطيّب). User requested: (1) Subscriptions for VENDORS (daily/weekly/monthly) to use the platform, not customer food boxes. (2) Sponsored ads system - vendors pay to appear on first pages. (3) AI calorie analyzer and unique features must be PROMINENTLY visible. (4) Each vendor type (bakery/farm/supermarket/delivery) should feel like a mini-app with their own admin dashboard, but data stays centralized. (5) Delivery commission mechanism with clear percentage split. (6) Home page must NOT be just text titles going down - it must have rich icon-based cards with images representing each section professionally."
+
+backend:
+  - task: "Vendor Subscription Plans (daily/weekly/monthly/yearly tiers)"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Added 4 endpoints: GET /api/vendor-plans, POST /api/vendor-plans (admin), POST /api/vendor-plans/subscribe, GET /api/vendor-plans/my, POST /api/vendor-plans/{id}/cancel. Seeded 4 tiers: Starter Daily $1.99, Growth Weekly $9.99, Premium Monthly $29.99 (most popular), Enterprise Yearly $299.99. Each has max_products, max_ads, featured_listing, commission_discount."
+      - working: true
+        agent: "testing"
+        comment: "All vendor plan endpoints PASS. GET /vendor-plans returns 4 plans with correct tiers (starter/growth/premium/enterprise), correct prices ($1.99/$9.99/$29.99/$299.99) and matching frequencies (daily/weekly/monthly/yearly). All required fields present (id, name, name_ar, tier, price, frequency, max_products, max_ads, featured_listing, features, features_ar). POST /vendor-plans/subscribe successfully creates a subscription with expires_at computed correctly (~30 days for monthly plan). GET /vendor-plans/my returns vendor's subscriptions. POST /vendor-plans/{sid}/cancel marks subscription cancelled."
+
+  - task: "Sponsored Ads System (vendors can pay for placement)"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Added endpoints: GET /api/ads/featured?placement=, POST /api/ads, GET /api/ads/my, POST /api/ads/{id}/click, POST /api/ads/{id}/pause. Placements: home_hero, home_featured, category_top, search_top. Seeded 3 sample ads. Requires active vendor plan with max_ads > 0 to create."
+      - working: true
+        agent: "testing"
+        comment: "All Sponsored Ads endpoints PASS. GET /ads/featured?placement=home_featured returns 2 active ads sorted by priority desc; placement=home_hero returns 1 ad. POST /ads correctly returns 402 for a vendor without a premium plan (verified by registering a brand new vendor without any subscription). POST /ads succeeds for vendor with premium plan (max_ads=5) and returns ad with active status. POST /ads/{id}/click increments clicks (+1) and spent (+0.5). POST /ads/{id}/pause as the owner successfully sets status=paused. GET /ads/my returns vendor's ads correctly."
+
+  - task: "Delivery Commission & Earnings"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Added endpoints: GET /api/delivery/settings, PUT /api/delivery/settings (admin), GET /api/delivery/earnings (driver only). Default platform_fee=15%, driver_commission=75%, min_fee=$2, per_km=$0.5. Earnings endpoint returns total_earnings, week_earnings, deliveries count."
+      - working: true
+        agent: "testing"
+        comment: "All commission/earnings endpoints PASS. GET /delivery/settings returns all 4 fields (platform_fee_percent, driver_commission_percent, minimum_delivery_fee, per_km_rate). PUT /delivery/settings as admin successfully updates and is persisted (verified by reading back). Non-admin PUT correctly returns 403. GET /delivery/earnings as delivery user returns total_deliveries, total_earnings, week_deliveries, week_earnings, commission_percent. Settings restored to defaults after test."
+
+  - task: "i18n.tsx Crash Fix"
+    implemented: true
+    working: true
+    file: "/app/frontend/src/i18n.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "main"
+        comment: "Fixed duplicate 'search' key in both en and ar dictionaries that caused HTTP 500 on web bundle. App now boots successfully."
+
+frontend:
+  - task: "Home Page Redesign (rich icon-based cards)"
+    implemented: true
+    working: "NA"
+    file: "/app/frontend/app/index.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Complete rewrite. Now includes: branded topbar with search/notif icons, hero with image, AI Coach feature card (big & prominent), 4-icon quick actions row (Search/Favorites/Cart/Notifications), Sponsored Ads horizontal carousel, Categories grid with icons & images (Farms/Bakeries/Fish/Meat), Featured Vendors carousel, Explore-All feature grid 2-column with icons (Marketplace, Recipes, Locator, Community, Food Boxes, Compliance), Vendor Plans CTA banner, role-specific dashboard links."
+
+  - task: "Vendor Plans Screen"
+    implemented: true
+    working: "NA"
+    file: "/app/frontend/app/vendor-plans.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "New screen showing 4 vendor plan tiers with feature lists, prices, frequency labels (daily/weekly/monthly/yearly), Most-Popular badge on Premium, current-plan card if user has active subscription, subscribe button calls /api/vendor-plans/subscribe."
+
+  - task: "Vendor Ads Management Screen"
+    implemented: true
+    working: "NA"
+    file: "/app/frontend/app/vendor/ads.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "New screen listing vendor's ads with status, impressions, clicks, budget. Modal form to create new ad: title (EN/AR), image URL, budget, duration, placement chips. Pause button on active ads."
+
+  - task: "Delivery Earnings Screen"
+    implemented: true
+    working: "NA"
+    file: "/app/frontend/app/delivery/earnings.tsx"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "New screen showing driver total/weekly earnings, deliveries count, commission percentage. Linked from delivery dashboard topbar."
+
+metadata:
+  created_by: "main_agent"
+  version: "3.0"
+  test_sequence: 2
+
+test_plan:
+  current_focus: []
+  stuck_tasks: []
+  test_all: false
+  test_priority: "high_first"
+
+agent_communication:
+  - agent: "main"
+    message: "Added 3 major backend features: Vendor Plans (4 tiers with seeded data), Sponsored Ads system (with placement-based fetching, click tracking, pause), Delivery Commission (configurable %, earnings calc). Also redesigned home page with rich UI. Please test: 1) GET /api/vendor-plans returns 4 plans (starter/growth/premium/enterprise). 2) POST /api/vendor-plans/subscribe with vendor user works and sets expires_at correctly based on frequency. 3) GET /api/ads/featured?placement=home_featured returns active ads. 4) GET /api/delivery/earnings as delivery user returns expected structure. 5) Existing endpoints (auth, products, orders, search, favorites, notifications) still work. Credentials in /app/memory/test_credentials.md."
+  - agent: "testing"
+    message: "Backend testing complete — 32/32 tests PASSED. All 3 new feature areas (Vendor Plans, Sponsored Ads, Delivery Commission/Earnings) are working end-to-end. Verified: 4 vendor plan tiers with correct prices/frequencies; subscribe flow computes expires_at correctly per frequency; ads featured by placement (2 home_featured priority-sorted, 1 home_hero); 402 enforcement for vendors without a plan; click increment + pause flows; admin-only PUT on commission settings (403 for non-admin); delivery earnings structure correct. All regression endpoints (auth all 4 roles, vendors, products, recipes, subscriptions/plans, search, posts) also pass. Test file at /app/backend_test.py."

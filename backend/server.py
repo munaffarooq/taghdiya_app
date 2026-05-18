@@ -210,6 +210,55 @@ class FavoriteAdd(BaseModel):
     target_type: Literal["product", "recipe", "vendor"]
     target_id: str
 
+# ============ VENDOR PLANS (subscription for vendors to use platform) ============
+PlanTier = Literal["starter", "growth", "premium", "enterprise"]
+PlanFrequency = Literal["daily", "weekly", "monthly", "yearly"]
+
+class VendorPlanCreate(BaseModel):
+    name: str
+    name_ar: str = ""
+    tier: PlanTier
+    description: str = ""
+    description_ar: str = ""
+    price: float
+    frequency: PlanFrequency = "monthly"
+    max_products: int = 10
+    max_ads: int = 0
+    featured_listing: bool = False
+    priority_support: bool = False
+    analytics: bool = False
+    video_gallery: bool = False
+    commission_discount_percent: float = 0.0
+    features: List[str] = []
+    features_ar: List[str] = []
+
+class VendorSubscribeRequest(BaseModel):
+    plan_id: str
+    payment_method: Literal["online", "wallet"] = "online"
+
+# ============ SPONSORED ADS ============
+AdPlacement = Literal["home_hero", "home_featured", "category_top", "search_top"]
+
+class SponsoredAdCreate(BaseModel):
+    vendor_id: str
+    target_type: Literal["vendor", "product"] = "vendor"
+    target_id: str
+    title: str
+    title_ar: str = ""
+    image_url: str
+    placement: AdPlacement = "home_featured"
+    budget: float
+    daily_budget: float = 10.0
+    cost_per_click: float = 0.5
+    duration_days: int = 7
+
+# ============ DELIVERY COMMISSION ============
+class CommissionSettings(BaseModel):
+    platform_fee_percent: float = 15.0
+    driver_commission_percent: float = 75.0
+    minimum_delivery_fee: float = 2.0
+    per_km_rate: float = 0.5
+
 # ============ AUTH HELPERS ============
 def hash_password(pw: str) -> str:
     return bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()
@@ -524,6 +573,174 @@ async def cancel_subscription(sid: str, user = Depends(get_current_user)):
         raise HTTPException(403, "Forbidden")
     await db.subscriptions.update_one({"id": sid}, {"$set": {"status": "cancelled"}})
     return {"success": True}
+
+# ============ VENDOR PLANS (Platform Membership for Vendors) ============
+@api.get("/vendor-plans")
+async def list_vendor_plans():
+    return await db.vendor_plans.find({"active": True}, {"_id": 0}).sort("price", 1).to_list(50)
+
+@api.post("/vendor-plans")
+async def create_vendor_plan(data: VendorPlanCreate, user = Depends(admin_only)):
+    plan = {"id": str(uuid.uuid4()), **data.dict(), "active": True,
+            "created_at": datetime.now(timezone.utc).isoformat()}
+    await db.vendor_plans.insert_one(plan)
+    plan.pop("_id", None)
+    return plan
+
+@api.post("/vendor-plans/subscribe")
+async def vendor_subscribe(data: VendorSubscribeRequest, user = Depends(get_current_user)):
+    if user["role"] != "vendor" and user["role"] != "admin":
+        raise HTTPException(403, "Only vendors can subscribe")
+    plan = await db.vendor_plans.find_one({"id": data.plan_id}, {"_id": 0})
+    if not plan: raise HTTPException(404, "Plan not found")
+    vendor = await db.vendors.find_one({"owner_id": user["id"]}, {"_id": 0})
+    if not vendor and user["role"] == "vendor":
+        raise HTTPException(400, "Create your store first")
+    # Compute expiry based on frequency
+    freq_days = {"daily": 1, "weekly": 7, "monthly": 30, "yearly": 365}
+    days = freq_days.get(plan["frequency"], 30)
+    expires_at = (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
+    sub = {
+        "id": str(uuid.uuid4()), "user_id": user["id"],
+        "vendor_id": vendor["id"] if vendor else None,
+        "plan_id": data.plan_id, "plan_name": plan["name"],
+        "plan_name_ar": plan.get("name_ar", ""), "tier": plan["tier"],
+        "price": plan["price"], "frequency": plan["frequency"],
+        "max_products": plan["max_products"], "max_ads": plan["max_ads"],
+        "featured_listing": plan["featured_listing"],
+        "payment_method": data.payment_method, "status": "active",
+        "started_at": datetime.now(timezone.utc).isoformat(),
+        "expires_at": expires_at,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.vendor_subscriptions.insert_one(sub)
+    sub.pop("_id", None)
+    if vendor:
+        await db.vendors.update_one({"id": vendor["id"]}, {"$set": {
+            "active_plan_tier": plan["tier"],
+            "plan_expires_at": expires_at,
+            "featured_listing": plan["featured_listing"],
+        }})
+    return sub
+
+@api.get("/vendor-plans/my")
+async def my_vendor_plan(user = Depends(get_current_user)):
+    return await db.vendor_subscriptions.find({"user_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(20)
+
+@api.post("/vendor-plans/{sid}/cancel")
+async def cancel_vendor_plan(sid: str, user = Depends(get_current_user)):
+    s = await db.vendor_subscriptions.find_one({"id": sid})
+    if not s: raise HTTPException(404, "Not found")
+    if s["user_id"] != user["id"] and user["role"] != "admin":
+        raise HTTPException(403, "Forbidden")
+    await db.vendor_subscriptions.update_one({"id": sid}, {"$set": {"status": "cancelled"}})
+    return {"success": True}
+
+# ============ SPONSORED ADS ============
+@api.get("/ads/featured")
+async def featured_ads(placement: str = "home_featured"):
+    now = datetime.now(timezone.utc).isoformat()
+    ads = await db.sponsored_ads.find({
+        "status": "active", "placement": placement,
+        "expires_at": {"$gte": now}
+    }, {"_id": 0}).sort("priority", -1).limit(10).to_list(10)
+    return ads
+
+@api.post("/ads")
+async def create_ad(data: SponsoredAdCreate, user = Depends(get_current_user)):
+    if user["role"] != "vendor" and user["role"] != "admin":
+        raise HTTPException(403, "Only vendors can create ads")
+    vendor = await db.vendors.find_one({"id": data.vendor_id}, {"_id": 0})
+    if not vendor: raise HTTPException(404, "Vendor not found")
+    if vendor["owner_id"] != user["id"] and user["role"] != "admin":
+        raise HTTPException(403, "Forbidden")
+    # Check vendor has plan that allows ads
+    sub = await db.vendor_subscriptions.find_one({
+        "user_id": user["id"], "status": "active"
+    }, {"_id": 0}, sort=[("created_at", -1)])
+    if user["role"] != "admin" and (not sub or sub.get("max_ads", 0) <= 0):
+        raise HTTPException(402, "Your plan does not allow ads. Upgrade required.")
+    expires_at = (datetime.now(timezone.utc) + timedelta(days=data.duration_days)).isoformat()
+    ad = {
+        "id": str(uuid.uuid4()), **data.dict(),
+        "vendor_name": vendor["name"], "vendor_name_ar": vendor.get("name_ar", ""),
+        "status": "active", "priority": data.budget,
+        "impressions": 0, "clicks": 0, "spent": 0.0,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "expires_at": expires_at,
+    }
+    await db.sponsored_ads.insert_one(ad)
+    ad.pop("_id", None)
+    return ad
+
+@api.get("/ads/my")
+async def my_ads(user = Depends(get_current_user)):
+    vendors = await db.vendors.find({"owner_id": user["id"]}, {"_id": 0}).to_list(20)
+    vids = [v["id"] for v in vendors]
+    return await db.sponsored_ads.find({"vendor_id": {"$in": vids}}, {"_id": 0}).sort("created_at", -1).to_list(100)
+
+@api.post("/ads/{aid}/click")
+async def click_ad(aid: str):
+    await db.sponsored_ads.update_one({"id": aid}, {"$inc": {"clicks": 1, "spent": 0.5}})
+    return {"success": True}
+
+@api.post("/ads/{aid}/pause")
+async def pause_ad(aid: str, user = Depends(get_current_user)):
+    ad = await db.sponsored_ads.find_one({"id": aid})
+    if not ad: raise HTTPException(404, "Not found")
+    vendor = await db.vendors.find_one({"id": ad["vendor_id"]})
+    if vendor["owner_id"] != user["id"] and user["role"] != "admin":
+        raise HTTPException(403, "Forbidden")
+    await db.sponsored_ads.update_one({"id": aid}, {"$set": {"status": "paused"}})
+    return {"success": True}
+
+# ============ DELIVERY COMMISSION & EARNINGS ============
+@api.get("/delivery/settings")
+async def get_commission_settings():
+    settings = await db.platform_settings.find_one({"key": "commission"}, {"_id": 0})
+    if not settings:
+        return {
+            "platform_fee_percent": 15.0,
+            "driver_commission_percent": 75.0,
+            "minimum_delivery_fee": 2.0,
+            "per_km_rate": 0.5,
+        }
+    return settings.get("value", {})
+
+@api.put("/delivery/settings")
+async def update_commission_settings(data: CommissionSettings, user = Depends(admin_only)):
+    await db.platform_settings.update_one(
+        {"key": "commission"},
+        {"$set": {"key": "commission", "value": data.dict(),
+                  "updated_at": datetime.now(timezone.utc).isoformat()}},
+        upsert=True
+    )
+    return data.dict()
+
+@api.get("/delivery/earnings")
+async def delivery_earnings(user = Depends(get_current_user)):
+    if user["role"] not in ["delivery", "admin"]:
+        raise HTTPException(403, "Forbidden")
+    # Get all delivered orders for this driver
+    orders = await db.orders.find({
+        "driver_id": user["id"],
+        "status": "delivered"
+    }, {"_id": 0}).to_list(1000)
+    settings = await get_commission_settings()
+    driver_pct = settings.get("driver_commission_percent", 75.0) / 100.0
+    total_deliveries = len(orders)
+    total_earnings = sum((o.get("delivery_fee", 0.0) * driver_pct) for o in orders)
+    # Last 7 days
+    week_ago = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+    week_orders = [o for o in orders if o.get("delivered_at", "") >= week_ago]
+    week_earnings = sum((o.get("delivery_fee", 0.0) * driver_pct) for o in week_orders)
+    return {
+        "total_deliveries": total_deliveries,
+        "total_earnings": round(total_earnings, 2),
+        "week_deliveries": len(week_orders),
+        "week_earnings": round(week_earnings, 2),
+        "commission_percent": settings.get("driver_commission_percent", 75.0),
+    }
 
 # ============ COMMUNITY ============
 @api.get("/posts")
@@ -966,6 +1183,97 @@ async def seed_data():
         doc = {"id": str(uuid.uuid4()), **pl, "active": True,
                "created_at": datetime.now(timezone.utc).isoformat()}
         await db.subscription_plans.insert_one(doc)
+
+    # Seed VENDOR plans (platform membership tiers for vendors)
+    vendor_plans_seed = [
+        {"name": "Starter Daily", "name_ar": "البداية اليومي", "tier": "starter",
+         "description": "Try before commit — list up to 10 products, daily renewal",
+         "description_ar": "جرّب قبل الالتزام — اعرض حتى 10 منتجات، تجديد يومي",
+         "price": 1.99, "frequency": "daily",
+         "max_products": 10, "max_ads": 0,
+         "featured_listing": False, "priority_support": False, "analytics": False, "video_gallery": False,
+         "commission_discount_percent": 0.0,
+         "features": ["10 product listings", "Basic profile", "Customer reviews"],
+         "features_ar": ["10 منتجات", "ملف أساسي", "تقييمات العملاء"]},
+        {"name": "Growth Weekly", "name_ar": "النمو الأسبوعي", "tier": "growth",
+         "description": "Perfect for small vendors — 50 products, 1 sponsored ad per week",
+         "description_ar": "مثالي للبائعين الصغار — 50 منتج، إعلان ممول واحد أسبوعياً",
+         "price": 9.99, "frequency": "weekly",
+         "max_products": 50, "max_ads": 1,
+         "featured_listing": False, "priority_support": False, "analytics": True, "video_gallery": True,
+         "commission_discount_percent": 2.0,
+         "features": ["50 product listings", "Video gallery", "1 sponsored ad/week", "Sales analytics", "2% commission discount"],
+         "features_ar": ["50 منتج", "معرض فيديو", "إعلان ممول/أسبوع", "تحليلات المبيعات", "خصم 2% من العمولة"]},
+        {"name": "Premium Monthly", "name_ar": "المتميز الشهري", "tier": "premium",
+         "description": "Most popular — unlimited products, 5 sponsored ads, featured placement",
+         "description_ar": "الأكثر شعبية — منتجات غير محدودة، 5 إعلانات، ظهور مميز",
+         "price": 29.99, "frequency": "monthly",
+         "max_products": 500, "max_ads": 5,
+         "featured_listing": True, "priority_support": True, "analytics": True, "video_gallery": True,
+         "commission_discount_percent": 5.0,
+         "features": ["500 product listings", "Featured on home page", "5 sponsored ads/month", "Priority support", "5% commission discount", "Advanced analytics", "Video gallery"],
+         "features_ar": ["500 منتج", "ظهور في الصفحة الرئيسية", "5 إعلانات ممولة شهرياً", "دعم ذو أولوية", "خصم 5% من العمولة", "تحليلات متقدمة", "معرض فيديو"]},
+        {"name": "Enterprise Yearly", "name_ar": "المؤسسات السنوي", "tier": "enterprise",
+         "description": "For supermarkets & chains — unlimited everything + dedicated account manager",
+         "description_ar": "للسلاسل والسوبرماركتات — كل شيء غير محدود + مدير حساب مخصص",
+         "price": 299.99, "frequency": "yearly",
+         "max_products": 99999, "max_ads": 100,
+         "featured_listing": True, "priority_support": True, "analytics": True, "video_gallery": True,
+         "commission_discount_percent": 10.0,
+         "features": ["Unlimited products", "Permanent home page banner", "100 ads/year", "Dedicated manager", "10% commission discount", "API access", "Custom branding"],
+         "features_ar": ["منتجات غير محدودة", "بانر دائم في الرئيسية", "100 إعلان سنوياً", "مدير حساب مخصص", "خصم 10% من العمولة", "API مخصص", "علامة تجارية مخصصة"]},
+    ]
+    for vp in vendor_plans_seed:
+        doc = {"id": str(uuid.uuid4()), **vp, "active": True,
+               "created_at": datetime.now(timezone.utc).isoformat()}
+        await db.vendor_plans.insert_one(doc)
+
+    # Seed sample sponsored ads (will appear on home page)
+    if vendor_ids:
+        vendors_list = await db.vendors.find({"id": {"$in": vendor_ids}}, {"_id": 0}).to_list(20)
+        ad_seeds = [
+            {"vendor_id": vendors_list[0]["id"], "target_type": "vendor", "target_id": vendors_list[0]["id"],
+             "title": "Pure Olive Oil — Direct from the Press",
+             "title_ar": "زيت زيتون نقي — مباشرة من المعصرة",
+             "image_url": "https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?w=1600",
+             "placement": "home_hero", "priority": 100},
+            {"vendor_id": vendors_list[1]["id"] if len(vendors_list) > 1 else vendors_list[0]["id"],
+             "target_type": "vendor", "target_id": vendors_list[1]["id"] if len(vendors_list) > 1 else vendors_list[0]["id"],
+             "title": "Whole-Grain Sourdough Daily",
+             "title_ar": "خبز الحبة الكاملة طازج يومياً",
+             "image_url": "https://images.unsplash.com/photo-1586444248902-2f64eddc13df?w=1600",
+             "placement": "home_featured", "priority": 80},
+            {"vendor_id": vendors_list[2]["id"] if len(vendors_list) > 2 else vendors_list[0]["id"],
+             "target_type": "vendor", "target_id": vendors_list[2]["id"] if len(vendors_list) > 2 else vendors_list[0]["id"],
+             "title": "Halal Premium Meats",
+             "title_ar": "لحوم حلال فاخرة",
+             "image_url": "https://images.unsplash.com/photo-1607623814075-e51df1bdc82f?w=1600",
+             "placement": "home_featured", "priority": 70},
+        ]
+        for ad in ad_seeds:
+            expires = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+            v = next((x for x in vendors_list if x["id"] == ad["vendor_id"]), None)
+            doc = {"id": str(uuid.uuid4()), **ad,
+                   "vendor_name": v.get("name") if v else "",
+                   "vendor_name_ar": v.get("name_ar", "") if v else "",
+                   "budget": 100.0, "daily_budget": 10.0, "cost_per_click": 0.5,
+                   "duration_days": 30, "status": "active",
+                   "impressions": 0, "clicks": 0, "spent": 0.0,
+                   "created_at": datetime.now(timezone.utc).isoformat(),
+                   "expires_at": expires}
+            await db.sponsored_ads.insert_one(doc)
+
+    # Seed default commission settings
+    await db.platform_settings.update_one(
+        {"key": "commission"},
+        {"$set": {"key": "commission", "value": {
+            "platform_fee_percent": 15.0,
+            "driver_commission_percent": 75.0,
+            "minimum_delivery_fee": 2.0,
+            "per_km_rate": 0.5,
+        }, "updated_at": datetime.now(timezone.utc).isoformat()}},
+        upsert=True
+    )
 
     # Seed community posts
     posts_seed = [
