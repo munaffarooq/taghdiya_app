@@ -1,73 +1,67 @@
-# الطيّب / Tayyib — Complete Global Nutrition Platform
+# Tayyib (الطيّب) — Comprehensive Food & Nutrition Platform
+
+## Overview
+Bilingual (AR+EN with RTL) food traceability platform connecting customers with bakeries, farms, supermarkets, and stores. Features AI nutrition analysis, vendor monetization (subscriptions + ads), delivery commission model, recipes, community, and regulatory compliance gateway.
 
 ## Tech Stack
-- Frontend: Expo React Native + TypeScript (iOS + Android + Web)
-- Backend: FastAPI + Motor + MongoDB
-- Auth: JWT + bcrypt
-- Payments: Stripe Checkout
-- AI: Emergent LLM (GPT-4o-mini)
+- **Backend**: FastAPI + MongoDB (Motor) + JWT auth
+- **Frontend**: Expo Router (React Native) + TypeScript
+- **AI**: Claude via Emergent LLM Key (calorie/nutrition analyzer)
 
-## ✅ ALL PDF Features Implemented (4 sessions)
+## Roles
+- `customer` — browse, buy, write reviews, follow community, subscribe to food boxes
+- `vendor` — manage store, products, gallery/video, subscribe to vendor plans, run sponsored ads
+- `delivery` — claim/deliver orders, view earnings & commission
+- `admin` — full platform control + commission settings, plan management, ad oversight
 
-### Core Marketplace
-- Bilingual AR/EN with RTL switching
-- JWT auth with 4 roles (customer, vendor, admin, delivery)
-- 4 vendor types: Farms & Oils / Bakeries / Fish & Sea / Halal Meats
-- Products with calories, macros, **quality grade 1-10**
-- Retail + Wholesale pricing with min quantity
-- Cart + checkout (online Stripe OR cash-on-delivery)
+## Key Features
 
-### Engagement
-- ⭐ Reviews & Ratings (products + vendors, aggregated)
-- 📖 Recipes (ingredients/steps in AR+EN, nutrition, related products, "Add all to cart")
-- 👥 Community/Stories (posts, likes, comments)
-- ❤️ Favorites/Wishlist (products + vendors + recipes)
-- 🔍 Global Search (across products + vendors + recipes)
+### Customer-facing
+- Marketplace with 4 vendor types (farm/bakery/supermarket/store)
+- AI Calorie & Nutrition Analyzer (prominent on home)
+- Recipes with related products + ingredients
+- Subscription food boxes (weekly/monthly)
+- Community stories with likes/comments
+- Store locator (geo + city/country search)
+- Cart with online (Stripe) + Cash on Delivery
+- Wholesale + retail pricing
+- Reviews & ratings
+- Favorites/wishlist
+- Order tracking
+- Global search
+- Notifications
 
-### Commerce
-- 📦 Subscriptions (4 weekly food box plans)
-- 🎬 Image gallery + video links (vendor + product pages)
-- 🏪 Vendor self-onboarding (create store + CRUD products)
-- 📍 Store Locator (search by city/country + Google Maps integration)
+### Vendor-facing
+- Vendor Plans (4 tiers): Starter daily $1.99 / Growth weekly $9.99 / Premium monthly $29.99 / Enterprise yearly $299.99
+- Each tier has: max products, max ads, featured listing, commission discount, video gallery, analytics
+- Sponsored Ads system (4 placements: home_hero, home_featured, category_top, search_top) with budget/CPC/click tracking
+- Gallery + video showcase
+- Order management
 
-### Operations
-- 🚚 Delivery dashboard (claim orders + update status)
-- 📦 Order tracking timeline (customer view with driver info)
-- 🔔 In-app notifications (auto-fired on delivery status changes)
-- 🛡️ Regulatory Compliance Gateway (signature global feature)
-- 🤖 AI Nutrition Coach (GPT-4o-mini)
-- 📊 Admin dashboard with stats
+### Delivery-facing
+- Available orders + my deliveries
+- Earnings dashboard (total, weekly, deliveries count)
+- Configurable commission split (default: 75% driver / 15% platform)
 
-## File Structure (modular)
-```
-/app/frontend/
-├── src/                   theme, i18n, auth, cart
-├── components/            Reviews, Gallery (reusable)
-└── app/                   all screens (Expo Router)
-    ├── index.tsx, marketplace.tsx, compliance.tsx, ai-coach.tsx
-    ├── cart.tsx, profile.tsx, admin.tsx
-    ├── search.tsx, favorites.tsx, notifications.tsx
-    ├── subscriptions.tsx, community.tsx
-    ├── vendor-dashboard.tsx, delivery-dashboard.tsx, store-locator.tsx
-    ├── auth/login.tsx, register.tsx
-    ├── vendor/[id].tsx, product/[id].tsx
-    ├── recipes/index.tsx, [id].tsx
-    └── track/[id].tsx
-```
+### Admin-facing
+- Stats overview (users, vendors, products, orders, revenue, compliance submissions)
+- Users / Orders / Compliance management
+- Commission settings (platform fee, driver share, min fee, per-km rate)
+- Vendor plans management
+- Ads oversight
 
-## Backend Endpoints (all `/api`)
-- Auth, Vendors, Products, Orders (with Stripe), Reviews, Recipes
-- Compliance, AI nutrition, Admin
-- **NEW:** Notifications, Favorites, Search, Order Tracking
-- Subscriptions, Posts (community), Delivery dashboard
+### Regulatory Compliance Gateway
+- Dedicated page for government/regulatory bodies worldwide to submit approval requests
+- 24-hour response promise
+- Tracked in admin panel
 
-## Demo Data
-- 4 users (admin/vendor/customer/delivery)
-- 4 vendors with coordinates
-- 16 products, 4 recipes
-- 4 subscription plans, 3 community posts
+## Branding
+- Name: Tayyib / الطيّب
+- Tagline: Wholesome. Pure. Traceable.
+- Colors: Premium dark theme (deep green-black bg #0E1410, lime primary #9FE870, amber accent #E8B86C)
+- Logo: "ط" mark in lime square
 
-## Demo Credentials
-See `/app/memory/test_credentials.md`
-
-## Status: 100% PDF Features Complete ✅
+## Auth
+- JWT-based with role guards
+- bcrypt password hashing
+- Seeded credentials in /app/memory/test_credentials.md
