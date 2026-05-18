@@ -1039,7 +1039,25 @@ async def analyze_nutrition(data: NutritionAnalyzeRequest, user = Depends(get_cu
         text = resp.strip()
         m = re.search(r'\{.*\}', text, re.DOTALL)
         if m: text = m.group(0)
-        result = json.loads(text)
+        try:
+            result = json.loads(text)
+        except json.JSONDecodeError:
+            # Model returned prose (e.g., refused unclear image). Fallback to text-only.
+            logger.warning(f"Non-JSON response, falling back to text-only: {text[:100]}")
+            fb = LlmChat(
+                api_key=os.environ["EMERGENT_LLM_KEY"],
+                session_id=f"nutri-fb2-{user['id']}-{uuid.uuid4().hex[:8]}",
+                system_message=(
+                    "You are a certified nutritionist. Return STRICT JSON only. Keys: food_name, calories, "
+                    "protein_g, carbs_g, fat_g, fiber_g, sugar_g, quality_grade, processing_level, health_notes, ingredients_concerns."
+                )
+            ).with_model("openai", "gpt-4o-mini")
+            desc = data.food_description or "generic mixed meal (image unclear)"
+            resp2 = await fb.send_message(UserMessage(text=f"Analyze: {desc}.{qty} JSON only."))
+            text2 = resp2.strip()
+            m2 = re.search(r'\{.*\}', text2, re.DOTALL)
+            if m2: text2 = m2.group(0)
+            result = json.loads(text2)
         await db.nutrition_logs.insert_one({
             "user_id": user["id"],
             "had_image": bool(data.image_base64),

@@ -16,6 +16,8 @@ export default function Cart() {
   const [pay, setPay] = useState<'online' | 'cod'>('cod');
   const [address, setAddress] = useState('');
   const [phone, setPhone] = useState(user?.phone || '');
+  const [city, setCity] = useState('');
+  const [country, setCountry] = useState('');
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -27,7 +29,7 @@ export default function Cart() {
     try {
       const payload = {
         items: items.map((i: any) => ({ product_id: i.product_id, quantity: i.quantity, is_wholesale: i.is_wholesale })),
-        payment_method: pay, delivery_address: address, phone, notes
+        payment_method: pay, delivery_address: address, phone, notes, city, country
       };
       const d = await api('/orders', { method: 'POST', body: payload });
       if (pay === 'online' && d.checkout_url) {
@@ -81,6 +83,10 @@ export default function Cart() {
 
             <Text style={styles.section}>{t('deliveryAddress')}</Text>
             <TextInput testID="addr-input" value={address} onChangeText={setAddress} style={styles.input} placeholder={t('deliveryAddress')} placeholderTextColor={colors.textMuted} multiline />
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <TextInput testID="city-input" value={city} onChangeText={setCity} style={[styles.input, { flex: 1 }]} placeholder={lang === 'ar' ? 'المدينة' : 'City'} placeholderTextColor={colors.textMuted} />
+              <TextInput testID="country-input" value={country} onChangeText={setCountry} style={[styles.input, { flex: 1 }]} placeholder={lang === 'ar' ? 'البلد' : 'Country'} placeholderTextColor={colors.textMuted} />
+            </View>
             <TextInput testID="phone-input" value={phone} onChangeText={setPhone} style={styles.input} placeholder={t('phone')} placeholderTextColor={colors.textMuted} keyboardType="phone-pad" />
             <TextInput testID="notes-input" value={notes} onChangeText={setNotes} style={styles.input} placeholder={t('notes')} placeholderTextColor={colors.textMuted} />
 
