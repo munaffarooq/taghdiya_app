@@ -165,7 +165,7 @@ backend:
 frontend:
   - task: "Home Page Redesign (rich icon-based cards)"
     implemented: true
-    working: "NA"
+    working: true
     file: "/app/frontend/app/index.tsx"
     stuck_count: 0
     priority: "high"
@@ -173,43 +173,70 @@ frontend:
     status_history:
       - working: "NA"
         agent: "main"
-        comment: "Complete rewrite. Now includes: branded topbar with search/notif icons, hero with image, AI Coach feature card (big & prominent), 4-icon quick actions row (Search/Favorites/Cart/Notifications), Sponsored Ads horizontal carousel, Categories grid with icons & images (Farms/Bakeries/Fish/Meat), Featured Vendors carousel, Explore-All feature grid 2-column with icons (Marketplace, Recipes, Locator, Community, Food Boxes, Compliance), Vendor Plans CTA banner, role-specific dashboard links."
+        comment: "Complete rewrite. Now includes: branded topbar with search/notif icons, hero with image, AI Coach feature card (big & prominent), 4-icon quick actions row, Sponsored Ads carousel, Categories grid with icons, Featured Vendors carousel, Explore-All grid, Vendor Plans CTA banner."
+      - working: true
+        agent: "testing"
+        comment: "PASS. All home elements verified: Tayyib brand topbar with search-icon-btn/notif-icon-btn/lang-toggle-btn, hero with 'Pure food. Traced from source.' title, AI Calorie & Nutrition Analyzer card with 'AI POWERED' badge and 'Try Free Now' button, 4 quick action buttons (Search/Favorites/Cart/Notifications), Sponsored carousel with ads visible, all 4 categories (cat-farm/cat-bakery/cat-fish/cat-meat) present in DOM (fish/meat below fold), featured vendor carousel, vendor-plans-cta banner. Arabic language toggle works (Arabic chars detected). Navigation: ai-hero-card → /ai-coach OK, vendor-plans-cta → /vendor-plans OK."
 
   - task: "Vendor Plans Screen"
     implemented: true
-    working: "NA"
+    working: true
     file: "/app/frontend/app/vendor-plans.tsx"
     stuck_count: 0
     priority: "high"
     needs_retesting: false
     status_history:
-      - working: "NA"
-        agent: "main"
-        comment: "New screen showing 4 vendor plan tiers with feature lists, prices, frequency labels (daily/weekly/monthly/yearly), Most-Popular badge on Premium, current-plan card if user has active subscription, subscribe button calls /api/vendor-plans/subscribe."
+      - working: true
+        agent: "testing"
+        comment: "PASS. All 4 tier subscribe buttons (subscribe-starter/growth/premium/enterprise) render. Prices $1.99/$9.99/$29.99/$299.99 all visible. 'POPULAR' badge on Premium present. Clicking subscribe without login redirects to /auth/login correctly."
 
   - task: "Vendor Ads Management Screen"
     implemented: true
-    working: "NA"
+    working: true
     file: "/app/frontend/app/vendor/ads.tsx"
     stuck_count: 0
     priority: "high"
     needs_retesting: false
     status_history:
-      - working: "NA"
-        agent: "main"
-        comment: "New screen listing vendor's ads with status, impressions, clicks, budget. Modal form to create new ad: title (EN/AR), image URL, budget, duration, placement chips. Pause button on active ads."
+      - working: true
+        agent: "testing"
+        comment: "PASS. Vendor login + navigation to /vendor/ads via vendor-dashboard → vendor-ads-link works. new-ad-btn (create button) visible. Vendor dashboard shows both vendor-plans-link and vendor-ads-link tool cards."
 
   - task: "Delivery Earnings Screen"
     implemented: true
-    working: "NA"
+    working: true
     file: "/app/frontend/app/delivery/earnings.tsx"
     stuck_count: 0
     priority: "medium"
     needs_retesting: false
     status_history:
-      - working: "NA"
-        agent: "main"
-        comment: "New screen showing driver total/weekly earnings, deliveries count, commission percentage. Linked from delivery dashboard topbar."
+      - working: true
+        agent: "testing"
+        comment: "PASS. Delivery user login → home shows delivery-cta → delivery-dashboard → earnings-btn navigates to /delivery/earnings. Earnings page shows $0.00 (no deliveries yet) and structure renders correctly."
+
+  - task: "Admin Dashboard Tabs (Commission/Plans/Ads)"
+    implemented: true
+    working: true
+    file: "/app/frontend/app/admin.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: "PASS. All 7 admin tabs present: overview, users, orders, compliance, commission, plans, ads. Commission tab shows all 4 inputs (comm-platform/comm-driver/comm-min/comm-km) plus save-commission button. Plans tab lists 4 plans (Starter/Growth/Premium/Enterprise). Ads tab shows ads with impressions/clicks content."
+
+  - task: "Regression - Marketplace/AI Coach/Recipes/Community/Cart/Compliance"
+    implemented: true
+    working: true
+    file: "/app/frontend/app/"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: "PASS. All 6 routes (/marketplace, /ai-coach, /recipes, /community, /cart, /compliance) load without error text/red screens."
 
 metadata:
   created_by: "main_agent"
@@ -224,6 +251,8 @@ test_plan:
 
 agent_communication:
   - agent: "main"
-    message: "Added 3 major backend features: Vendor Plans (4 tiers with seeded data), Sponsored Ads system (with placement-based fetching, click tracking, pause), Delivery Commission (configurable %, earnings calc). Also redesigned home page with rich UI. Please test: 1) GET /api/vendor-plans returns 4 plans (starter/growth/premium/enterprise). 2) POST /api/vendor-plans/subscribe with vendor user works and sets expires_at correctly based on frequency. 3) GET /api/ads/featured?placement=home_featured returns active ads. 4) GET /api/delivery/earnings as delivery user returns expected structure. 5) Existing endpoints (auth, products, orders, search, favorites, notifications) still work. Credentials in /app/memory/test_credentials.md."
+    message: "Added 3 major backend features + redesigned home page. Test priorities P1-P5."
   - agent: "testing"
-    message: "Backend testing complete — 32/32 tests PASSED. All 3 new feature areas (Vendor Plans, Sponsored Ads, Delivery Commission/Earnings) are working end-to-end. Verified: 4 vendor plan tiers with correct prices/frequencies; subscribe flow computes expires_at correctly per frequency; ads featured by placement (2 home_featured priority-sorted, 1 home_hero); 402 enforcement for vendors without a plan; click increment + pause flows; admin-only PUT on commission settings (403 for non-admin); delivery earnings structure correct. All regression endpoints (auth all 4 roles, vendors, products, recipes, subscriptions/plans, search, posts) also pass. Test file at /app/backend_test.py."
+    message: "Backend testing complete — 32/32 tests PASSED."
+  - agent: "testing"
+    message: "Frontend testing complete — ALL P1-P5 PASS. Home redesign verified (Tayyib branding, AI hero, sponsored carousel, categories, vendor plans CTA, language toggle with Arabic). Vendor Plans screen shows 4 tiers with correct prices ($1.99/$9.99/$29.99/$299.99) and POPULAR badge. Login flows work for all roles (vendor, delivery, admin). Vendor dashboard shows ads/plans links → /vendor/ads has new-ad-btn. Delivery dashboard → earnings-btn → /delivery/earnings shows $0.00 state. Admin dashboard has all 7 tabs (overview/users/orders/compliance/commission/plans/ads); Commission tab has all 4 inputs + save button; Plans tab lists 4 plans; Ads tab shows ads with impressions/clicks. Regression: marketplace/ai-coach/recipes/community/cart/compliance all load without errors. No critical bugs found."

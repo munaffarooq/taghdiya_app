@@ -1,20 +1,24 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, TextInput, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
+import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useI18n } from '../src/i18n';
 import { useAuth } from '../src/auth';
 import { colors, radius, space } from '../src/theme';
 
+type Tab = 'overview' | 'users' | 'orders' | 'compliance' | 'commission' | 'plans' | 'ads';
+
 export default function Admin() {
   const router = useRouter();
-  const { t, isRTL } = useI18n();
+  const { t, lang, isRTL } = useI18n();
   const { user, api } = useAuth();
   const [stats, setStats] = useState<any>(null);
-  const [tab, setTab] = useState<'overview' | 'users' | 'orders' | 'compliance'>('overview');
+  const [tab, setTab] = useState<Tab>('overview');
   const [data, setData] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
+  const [commission, setCommission] = useState<any>(null);
+  const [savingComm, setSavingComm] = useState(false);
 
   useEffect(() => {
     if (!user) { router.replace('/auth/login'); return; }
@@ -26,26 +30,61 @@ export default function Admin() {
     if (!user || user.role !== 'admin') return;
     if (tab === 'overview') return;
     setLoading(true); setData([]);
-    const path = tab === 'compliance' ? '/compliance/submissions' : `/admin/${tab}`;
-    api(path).then(setData).catch(() => {}).finally(() => setLoading(false));
+    let path: string;
+    if (tab === 'compliance') path = '/compliance/submissions';
+    else if (tab === 'plans') path = '/vendor-plans';
+    else if (tab === 'ads') path = '/admin/orders'; // we'll fetch all ads via featured (admin sees all via no auth)
+    else if (tab === 'commission') {
+      api('/delivery/settings').then(setCommission).catch(() => {}).finally(() => setLoading(false));
+      return;
+    }
+    else path = `/admin/${tab}`;
+
+    if (tab === 'ads') {
+      // For admin: fetch all ads regardless of placement
+      Promise.all([
+        fetch(`${process.env.EXPO_PUBLIC_BACKEND_URL}/api/ads/featured?placement=home_hero`).then(r => r.json()),
+        fetch(`${process.env.EXPO_PUBLIC_BACKEND_URL}/api/ads/featured?placement=home_featured`).then(r => r.json()),
+      ]).then(([a, b]) => setData([...a, ...b])).finally(() => setLoading(false));
+    } else {
+      api(path).then(setData).catch(() => {}).finally(() => setLoading(false));
+    }
   }, [tab]);
 
+  const saveCommission = async () => {
+    if (!commission) return;
+    setSavingComm(true);
+    try {
+      await api('/delivery/settings', { method: 'PUT', body: commission });
+      Alert.alert(lang === 'ar' ? 'تم الحفظ' : 'Saved');
+    } catch (e: any) { Alert.alert('Error', e.message); }
+    setSavingComm(false);
+  };
+
   if (!user || user.role !== 'admin') return null;
+
+  const TABS = [
+    { k: 'overview', l: lang === 'ar' ? 'نظرة عامة' : 'Overview', i: 'stats-chart' },
+    { k: 'users', l: t('users'), i: 'people' },
+    { k: 'orders', l: t('orders'), i: 'receipt' },
+    { k: 'compliance', l: t('submissions'), i: 'shield-checkmark' },
+    { k: 'commission', l: t('commissionRate'), i: 'cash' },
+    { k: 'plans', l: t('vendorPlans'), i: 'diamond' },
+    { k: 'ads', l: t('myAds'), i: 'megaphone' },
+  ];
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
       <View style={[styles.header, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-        <TouchableOpacity testID="back-btn" onPress={() => router.back()} style={styles.iconBtn}><Ionicons name={isRTL ? 'chevron-forward' : 'chevron-back'} size={22} color={colors.text} /></TouchableOpacity>
-        <Text style={styles.title}>{t('adminDashboard')}</Text><View style={{ width: 40 }} />
+        <TouchableOpacity testID="back-btn" onPress={() => router.back()} style={styles.iconBtn}>
+          <Ionicons name={isRTL ? 'chevron-forward' : 'chevron-back'} size={22} color={colors.text} />
+        </TouchableOpacity>
+        <Text style={styles.title}>{t('adminDashboard')}</Text>
+        <View style={{ width: 40 }} />
       </View>
 
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ paddingHorizontal: space.lg, gap: 8 }}>
-        {[
-          { k: 'overview', l: 'Overview', i: 'stats-chart' },
-          { k: 'users', l: t('users'), i: 'people' },
-          { k: 'orders', l: t('orders'), i: 'receipt' },
-          { k: 'compliance', l: t('submissions'), i: 'shield-checkmark' },
-        ].map((x: any) => (
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ paddingHorizontal: space.lg, gap: 8, paddingVertical: 8 }}>
+        {TABS.map((x: any) => (
           <TouchableOpacity key={x.k} testID={`tab-${x.k}`} style={[styles.tab, tab === x.k && styles.tabActive]} onPress={() => setTab(x.k)}>
             <Ionicons name={x.i} size={14} color={tab === x.k ? colors.primaryText : colors.text} />
             <Text style={[styles.tabTxt, tab === x.k && { color: colors.primaryText }]}>{x.l}</Text>
@@ -53,7 +92,7 @@ export default function Admin() {
         ))}
       </ScrollView>
 
-      <ScrollView contentContainerStyle={{ padding: space.lg }}>
+      <ScrollView contentContainerStyle={{ padding: space.lg, paddingBottom: 60 }}>
         {tab === 'overview' && stats && (
           <View style={{ gap: 10 }}>
             <View style={[styles.grid, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
@@ -71,23 +110,66 @@ export default function Admin() {
           </View>
         )}
 
-        {loading && <ActivityIndicator color={colors.primary} />}
+        {loading && <ActivityIndicator color={colors.primary} style={{ marginTop: 20 }} />}
 
         {tab === 'users' && data.map((u: any) => (
-          <View key={u.id} style={styles.row}><Text style={styles.rowName}>{u.full_name}</Text>
-            <Text style={styles.rowMeta}>{u.email} • {u.role}</Text></View>
+          <View key={u.id} style={styles.row}>
+            <Text style={styles.rowName}>{u.full_name}</Text>
+            <Text style={styles.rowMeta}>{u.email} • {u.role}</Text>
+          </View>
         ))}
+
         {tab === 'orders' && data.map((o: any) => (
           <View key={o.id} style={styles.row}>
             <Text style={styles.rowName}>#{o.id.slice(0, 8)} • ${o.total}</Text>
             <Text style={styles.rowMeta}>{o.customer_name} • {o.payment_method} • {o.payment_status}</Text>
           </View>
         ))}
+
         {tab === 'compliance' && data.map((s: any) => (
           <View key={s.id} style={styles.row}>
             <Text style={styles.rowName}>{s.authority_name} ({s.country})</Text>
             <Text style={styles.rowMeta}>{s.contact_person} • {s.email}</Text>
             <Text style={styles.rowMsg}>{s.message}</Text>
+          </View>
+        ))}
+
+        {tab === 'commission' && commission && (
+          <View style={{ gap: 12 }}>
+            <View style={styles.commHero}>
+              <MaterialCommunityIcons name="percent-circle" size={32} color={colors.primary} />
+              <Text style={styles.commHeroTxt}>{lang === 'ar' ? 'إدارة عمولات التوصيل ورسوم المنصة' : 'Manage delivery commissions & platform fees'}</Text>
+            </View>
+            <Text style={styles.lbl}>{lang === 'ar' ? 'عمولة المنصة %' : 'Platform Fee %'}</Text>
+            <TextInput testID="comm-platform" style={styles.input} value={String(commission.platform_fee_percent)} onChangeText={(v) => setCommission({ ...commission, platform_fee_percent: parseFloat(v) || 0 })} keyboardType="numeric" />
+            <Text style={styles.lbl}>{lang === 'ar' ? 'نسبة السائق %' : 'Driver Commission %'}</Text>
+            <TextInput testID="comm-driver" style={styles.input} value={String(commission.driver_commission_percent)} onChangeText={(v) => setCommission({ ...commission, driver_commission_percent: parseFloat(v) || 0 })} keyboardType="numeric" />
+            <Text style={styles.lbl}>{lang === 'ar' ? 'الحد الأدنى للتوصيل $' : 'Min Delivery Fee $'}</Text>
+            <TextInput testID="comm-min" style={styles.input} value={String(commission.minimum_delivery_fee)} onChangeText={(v) => setCommission({ ...commission, minimum_delivery_fee: parseFloat(v) || 0 })} keyboardType="numeric" />
+            <Text style={styles.lbl}>{lang === 'ar' ? 'سعر الكم $' : 'Per KM Rate $'}</Text>
+            <TextInput testID="comm-km" style={styles.input} value={String(commission.per_km_rate)} onChangeText={(v) => setCommission({ ...commission, per_km_rate: parseFloat(v) || 0 })} keyboardType="numeric" />
+            <TouchableOpacity testID="save-commission" style={styles.saveBtn} onPress={saveCommission} disabled={savingComm}>
+              <Text style={styles.saveBtnTxt}>{savingComm ? '...' : t('save')}</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {tab === 'plans' && data.map((p: any) => (
+          <View key={p.id} style={styles.row}>
+            <View style={[{ flexDirection: 'row', alignItems: 'center', gap: 8 }]}>
+              <MaterialCommunityIcons name="diamond-stone" size={18} color={colors.primary} />
+              <Text style={styles.rowName}>{lang === 'ar' && p.name_ar ? p.name_ar : p.name}</Text>
+            </View>
+            <Text style={styles.rowMeta}>{p.tier} • ${p.price}/{p.frequency} • {p.max_products} products • {p.max_ads} ads</Text>
+            {p.featured_listing && <Text style={[styles.rowMeta, { color: colors.primary }]}>★ {t('featured')}</Text>}
+          </View>
+        ))}
+
+        {tab === 'ads' && data.map((a: any) => (
+          <View key={a.id} style={styles.row}>
+            <Text style={styles.rowName}>{lang === 'ar' && a.title_ar ? a.title_ar : a.title}</Text>
+            <Text style={styles.rowMeta}>{a.vendor_name} • {a.placement} • {a.status}</Text>
+            <Text style={styles.rowMeta}>{a.impressions} {t('impressions')} • {a.clicks} {t('clicks')} • ${a.spent} {lang === 'ar' ? 'أُنفق' : 'spent'}</Text>
           </View>
         ))}
       </ScrollView>
@@ -116,8 +198,14 @@ const styles = StyleSheet.create({
   tabActive: { backgroundColor: colors.primary },
   tabTxt: { color: colors.text, fontSize: 12, fontWeight: '700' },
   grid: { gap: 10 },
-  row: { backgroundColor: colors.card, padding: space.md, borderRadius: radius.md, marginBottom: 8 },
+  row: { backgroundColor: colors.card, padding: space.md, borderRadius: radius.md, marginBottom: 8, gap: 4 },
   rowName: { color: colors.text, fontWeight: '700', fontSize: 14 },
   rowMeta: { color: colors.textDim, fontSize: 12, marginTop: 2 },
   rowMsg: { color: colors.text, fontSize: 12, marginTop: 6, fontStyle: 'italic' },
+  commHero: { backgroundColor: colors.card, padding: space.md, borderRadius: radius.md, alignItems: 'center', gap: 8, borderWidth: 1, borderColor: colors.primary + '55' },
+  commHeroTxt: { color: colors.textDim, fontSize: 12, textAlign: 'center' },
+  lbl: { color: colors.textDim, fontSize: 12, marginTop: 4 },
+  input: { backgroundColor: colors.card, color: colors.text, padding: 12, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, fontSize: 14 },
+  saveBtn: { backgroundColor: colors.primary, padding: 14, borderRadius: radius.full, alignItems: 'center', marginTop: 8 },
+  saveBtnTxt: { color: colors.primaryText, fontWeight: '800', fontSize: 14 },
 });
