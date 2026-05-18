@@ -242,13 +242,16 @@ frontend:
     implemented: true
     working: false
     file: "/app/backend/server.py"
-    stuck_count: 1
+    stuck_count: 2
     priority: "high"
     needs_retesting: false
     status_history:
       - working: false
         agent: "testing"
         comment: "PARTIAL. POST /api/ai/analyze-nutrition with food_description='Grilled chicken with rice'+quantity_grams=200 returns 200 with all required keys (food_name, calories, protein_g, carbs_g, fat_g, quality_grade, processing_level, health_notes) — PASS. Empty payload correctly returns 400 — PASS. IMAGE input with the 1x1 transparent PNG returns 500: 'litellm.BadRequestError: OpenAIException - Budget has been exceeded! Current cost: 0.001475, Max budget: 0.001'. This appears to be an EMERGENT_LLM_KEY budget cap on the gpt-4o (vision) model. Image-path code is correct (uses ImageContent + gpt-4o), but execution fails at provider. Main agent needs to (a) raise the Emergent LLM budget OR (b) configure a different OpenAI key/model, OR (c) make text fallback when vision budget exceeded."
+      - working: false
+        agent: "testing"
+        comment: "RETEST after fallback fix — still FAIL. Image-only request (1x1 PNG, no food_description) now reaches gpt-4o successfully (no budget error this time per LiteLLM logs), but the vision model returned a non-JSON refusal/explanation for the meaningless 1x1 image, and the existing regex `re.search(r'\\{.*\\}', text)` failed to find JSON, causing json.loads to raise 'Expecting value: line 1 column 1 (char 0)' → HTTP 500. The new fallback only triggers in the `except` block (i.e., when the vision API call itself raises), but here the API call succeeded with non-JSON content, so fallback never runs. Fix options: (1) also fall back to gpt-4o-mini text path when JSON parsing fails / regex returns no match; (2) strengthen system prompt to force JSON even for unidentifiable images; (3) when image is unrecognizable + no food_description, return a 422 with a friendly message instead of 500."
 
   - task: "Delivery Partnership Model (apply/list/activate/api-key/auto-route)"
     implemented: true
@@ -264,27 +267,33 @@ frontend:
 
   - task: "Order Workflow vendor-action (accept/reject + auto-dispatch)"
     implemented: true
-    working: false
+    working: true
     file: "/app/backend/server.py"
-    stuck_count: 1
+    stuck_count: 0
     priority: "high"
     needs_retesting: false
     status_history:
       - working: false
         agent: "testing"
         comment: "FAIL — 500 Internal Server Error on BOTH accept and reject paths. Root cause: server.py lines 1216, 1246 reference order['user_id'] inside the notification insert, but the order document is created with key 'customer_id' (server.py line 493). This raises KeyError: 'user_id'. Order status update partially executes before the crash. FIX: change order['user_id'] to order['customer_id'] in vendor_action_on_order (lines 1216 and 1246) AND in partner_webhook (line 1280). Also note: order creation does not persist 'city'/'country', so auto-dispatch routing will never match a partner even if the bug is fixed — order endpoint should accept/store city+country (or extract from delivery_address) to enable auto-dispatch."
+      - working: true
+        agent: "testing"
+        comment: "RETEST PASS. After main fixed order.get('customer_id') or order.get('user_id') in lines ~1216/1246, and OrderCreate now accepts+persists city/country: Test A ACCEPT path → HTTP 200, status=dispatched, delivery_partner_id present, delivery_partner_name='Swift Riders MENA' (city=Riyadh matched routing), customer notification 'Dispatched to Swift Riders MENA — ETA 25 min' created. Test B REJECT path → HTTP 200, status=rejected, customer notification 'Out of stock' created. Order persists city='Riyadh' and country='Saudi Arabia' correctly."
 
   - task: "Partner Webhook (status updates from delivery companies)"
     implemented: true
-    working: false
+    working: true
     file: "/app/backend/server.py"
-    stuck_count: 1
+    stuck_count: 0
     priority: "high"
     needs_retesting: false
     status_history:
       - working: false
         agent: "testing"
         comment: "PARTIAL. Invalid api_key correctly returns 401 — PASS. Valid api_key + status=picked_up returns 500: KeyError on order['user_id'] at server.py line 1280 (same root cause as vendor-action; orders store 'customer_id' not 'user_id'). The order status update + driver fields persist BEFORE the crash, and for status='delivered' the partner.total_deliveries IS incremented (verified: before=0, after=1), but the endpoint then 500s on notification insert. FIX: same as vendor-action — change order['user_id'] to order['customer_id'] on line 1280."
+      - working: true
+        agent: "testing"
+        comment: "RETEST PASS. After fix to order.get('customer_id') or order.get('user_id') in partner_webhook: picked_up → HTTP 200, order.status='picked_up', driver_name='Ahmed', notification 'Status: picked_up' created. delivered → HTTP 200, order.status='delivered', partner.total_deliveries incremented (1 → 2). Authentication path still works correctly (invalid key → 401)."
 
   - task: "Vendor Analytics dashboard data"
     implemented: true
@@ -317,12 +326,9 @@ metadata:
 
 test_plan:
   current_focus:
-    - "Order Workflow vendor-action (accept/reject + auto-dispatch)"
-    - "Partner Webhook (status updates from delivery companies)"
     - "AI Nutrition Analysis (text + image)"
   stuck_tasks:
-    - "Order Workflow vendor-action (accept/reject + auto-dispatch)"
-    - "Partner Webhook (status updates from delivery companies)"
+    - "AI Nutrition Analysis (text + image)"
   test_all: false
   test_priority: "stuck_first"
 
@@ -335,3 +341,5 @@ agent_communication:
     message: "Frontend testing complete — ALL P1-P5 PASS. Home redesign verified (Tayyib branding, AI hero, sponsored carousel, categories, vendor plans CTA, language toggle with Arabic). Vendor Plans screen shows 4 tiers with correct prices ($1.99/$9.99/$29.99/$299.99) and POPULAR badge. Login flows work for all roles (vendor, delivery, admin). Vendor dashboard shows ads/plans links → /vendor/ads has new-ad-btn. Delivery dashboard → earnings-btn → /delivery/earnings shows $0.00 state. Admin dashboard has all 7 tabs (overview/users/orders/compliance/commission/plans/ads); Commission tab has all 4 inputs + save button; Plans tab lists 4 plans; Ads tab shows ads with impressions/clicks. Regression: marketplace/ai-coach/recipes/community/cart/compliance all load without errors. No critical bugs found."
   - agent: "testing"
     message: "NEW FEATURE TESTING — 27/32 PASS. CRITICAL BUG: vendor-action (POST /orders/{oid}/vendor-action) and partner webhook (POST /delivery/webhook/status) both return 500 due to KeyError 'user_id' in server.py lines 1216, 1246, 1280 — they reference order['user_id'] but orders are stored with key 'customer_id' (line 493). Status updates and total_deliveries increment partially succeed before the crash. Fix: replace order['user_id'] with order['customer_id'] in those three lines. SECONDARY: AI nutrition image-input path returns 500 due to OpenAI/Emergent LLM budget cap ('Budget has been exceeded! Current cost: 0.001475, Max budget: 0.001') — not a code bug, needs budget increase or fallback. AI text path, banking settings (with secret masking), vendor analytics, delivery partnership (apply/list/activate/api-key/auto-route Riyadh/Tokyo), and full regression (vendor-plans, ads/featured, delivery/settings, products, my/orders, auth/me) ALL PASS."
+  - agent: "testing"
+    message: "RETEST after fixes — 19/20 PASS. Test A (vendor accept + auto-dispatch) PASS: order persists city='Riyadh'/country='Saudi Arabia', vendor-action accept → 200, status=dispatched, delivery_partner_name='Swift Riders MENA', customer notification created. Test B (vendor reject) PASS: 200, status=rejected, notification 'Out of stock' created. Test C (partner webhook) PASS: api_key fetched (64 chars), picked_up → 200 + order.status='picked_up' + driver_name='Ahmed' + notification, delivered → 200 + status='delivered' + partner.total_deliveries incremented (1→2). Test D (AI vision fallback) STILL FAILS: 1x1 PNG image-only request → HTTP 500 'Expecting value: line 1 column 1 (char 0)'. Backend logs show gpt-4o vision call SUCCEEDED (no budget error this time), but the model returned a non-JSON refusal for the meaningless 1x1 image, and the existing regex extractor returned no match, then json.loads crashed. The new fallback in the except block never triggers because no exception was raised. FIX: catch json.JSONDecodeError (or check that regex found JSON) and run the gpt-4o-mini text fallback in that case as well, OR if no food_description was provided and image is unrecognizable, return a 422 with a friendly hint."

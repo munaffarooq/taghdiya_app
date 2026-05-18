@@ -135,6 +135,8 @@ class OrderCreate(BaseModel):
     delivery_address: str
     phone: str
     notes: str = ""
+    city: str = ""
+    country: str = ""
 
 class ComplianceSubmission(BaseModel):
     authority_name: str
@@ -494,6 +496,7 @@ async def create_order(data: OrderCreate, user = Depends(get_current_user)):
         "items": items_full, "total": round(total, 2), "currency": "USD",
         "payment_method": data.payment_method, "payment_status": "pending",
         "delivery_address": data.delivery_address, "phone": data.phone, "notes": data.notes,
+        "city": data.city, "country": data.country,
         "status": "new", "created_at": datetime.now(timezone.utc).isoformat()
     }
     await db.orders.insert_one(order)
@@ -997,7 +1000,7 @@ async def analyze_nutrition(data: NutritionAnalyzeRequest, user = Depends(get_cu
                 "quality_grade (1-10 based on naturalness/purity), processing_level (minimal/processed/ultra-processed), "
                 "health_notes (string with 1-2 actionable tips), ingredients_concerns (string with any concerns or 'none')."
             )
-        ).with_model("openai", "gpt-4o")  # gpt-4o supports vision
+        ).with_model("openai", "gpt-4o" if data.image_base64 else "gpt-4o-mini")
         qty = f" Quantity: {data.quantity_grams}g." if data.quantity_grams else ""
         text_prompt = (
             f"Analyze this food and return JSON only. {data.food_description}{qty}".strip()
@@ -1012,7 +1015,26 @@ async def analyze_nutrition(data: NutritionAnalyzeRequest, user = Depends(get_cu
                 img = img.split(',', 1)[1]
             file_contents = [ImageContent(image_base64=img)]
         msg = UserMessage(text=text_prompt, file_contents=file_contents) if file_contents else UserMessage(text=text_prompt)
-        resp = await chat.send_message(msg)
+        try:
+            resp = await chat.send_message(msg)
+        except Exception as vision_err:
+            # Fallback: if vision model exceeds budget or fails, try text-only path
+            err_str = str(vision_err).lower()
+            if data.image_base64 and ("budget" in err_str or "exceeded" in err_str or "vision" in err_str or "image" in err_str):
+                logger.warning(f"Vision failed, falling back to text: {vision_err}")
+                fallback_chat = LlmChat(
+                    api_key=os.environ["EMERGENT_LLM_KEY"],
+                    session_id=f"nutri-fb-{user['id']}-{uuid.uuid4().hex[:8]}",
+                    system_message=(
+                        "You are a certified nutritionist. Return STRICT JSON only. "
+                        "Keys: food_name, calories, protein_g, carbs_g, fat_g, fiber_g, sugar_g, "
+                        "quality_grade, processing_level, health_notes, ingredients_concerns."
+                    )
+                ).with_model("openai", "gpt-4o-mini")
+                desc = data.food_description or "generic mixed meal"
+                resp = await fallback_chat.send_message(UserMessage(text=f"Analyze: {desc}.{qty} JSON only."))
+            else:
+                raise
         import json, re
         text = resp.strip()
         m = re.search(r'\{.*\}', text, re.DOTALL)
@@ -1213,7 +1235,7 @@ async def vendor_action_on_order(oid: str, data: OrderVendorAction, user = Depen
             "updated_at": datetime.now(timezone.utc).isoformat()
         }})
         await db.notifications.insert_one({
-            "id": str(uuid.uuid4()), "user_id": order["user_id"],
+            "id": str(uuid.uuid4()), "user_id": order.get("customer_id") or order.get("user_id"),
             "title": "Order rejected", "body": data.reason or "Vendor cannot fulfill order",
             "type": "order", "read": False,
             "created_at": datetime.now(timezone.utc).isoformat()
@@ -1243,7 +1265,7 @@ async def vendor_action_on_order(oid: str, data: OrderVendorAction, user = Depen
         logger.info(f"AUTO-DISPATCH order={oid} to partner={partner['id']} ({partner.get('company_name')})")
     await db.orders.update_one({"id": oid}, {"$set": update})
     await db.notifications.insert_one({
-        "id": str(uuid.uuid4()), "user_id": order["user_id"],
+        "id": str(uuid.uuid4()), "user_id": order.get("customer_id") or order.get("user_id"),
         "title": "Order Update", "body": notif_body,
         "type": "order", "read": False,
         "created_at": datetime.now(timezone.utc).isoformat()
@@ -1277,7 +1299,7 @@ async def partner_webhook(data: DeliveryWebhookUpdate):
         )
     await db.orders.update_one({"id": data.order_id}, {"$set": update})
     await db.notifications.insert_one({
-        "id": str(uuid.uuid4()), "user_id": order["user_id"],
+        "id": str(uuid.uuid4()), "user_id": order.get("customer_id") or order.get("user_id"),
         "title": "Delivery Update", "body": f"Status: {data.status}",
         "type": "tracking", "read": False,
         "created_at": datetime.now(timezone.utc).isoformat()
