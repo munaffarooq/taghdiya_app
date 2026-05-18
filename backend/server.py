@@ -1408,6 +1408,13 @@ async def seed_data():
         "password_hash": hash_password("Customer@2026"),
         "created_at": datetime.now(timezone.utc).isoformat()
     })
+    d_uid = str(uuid.uuid4())
+    await db.users.insert_one({
+        "id": d_uid, "email": "delivery@tayyib.com", "full_name": "Demo Driver",
+        "role": "delivery", "phone": "+1555555555",
+        "password_hash": hash_password("Delivery@2026"),
+        "created_at": datetime.now(timezone.utc).isoformat()
+    })
 
     vendors_data = [
         {"name": "Olive Grove Farm", "name_ar": "مزرعة بستان الزيتون", "type": "farm",

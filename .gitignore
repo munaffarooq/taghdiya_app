@@ -60,6 +60,9 @@ frontend/.env.local
 !frontend/.env.example
 !backend/.env.example
 
+# Test credentials (DO NOT commit to public repos)
+memory/test_credentials.md
+
 # ============ IDE / OS ============
 .DS_Store
 .idea/

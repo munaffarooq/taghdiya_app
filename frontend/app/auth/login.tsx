@@ -46,9 +46,10 @@ export default function Login() {
 
           <View style={styles.demo}>
             <Text style={styles.demoTitle}>Demo Accounts</Text>
-            <Text style={styles.demoTxt}>admin@taghdiya.com / Admin@2026</Text>
-            <Text style={styles.demoTxt}>vendor@taghdiya.com / Vendor@2026</Text>
-            <Text style={styles.demoTxt}>customer@taghdiya.com / Customer@2026</Text>
+            <Text style={styles.demoTxt}>admin@tayyib.com / Admin@2026</Text>
+            <Text style={styles.demoTxt}>vendor@tayyib.com / Vendor@2026</Text>
+            <Text style={styles.demoTxt}>customer@tayyib.com / Customer@2026</Text>
+            <Text style={styles.demoTxt}>delivery@tayyib.com / Delivery@2026</Text>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
