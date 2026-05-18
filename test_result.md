@@ -238,16 +238,93 @@ frontend:
         agent: "testing"
         comment: "PASS. All 6 routes (/marketplace, /ai-coach, /recipes, /community, /cart, /compliance) load without error text/red screens."
 
+  - task: "AI Nutrition Analysis (text + image)"
+    implemented: true
+    working: false
+    file: "/app/backend/server.py"
+    stuck_count: 1
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: false
+        agent: "testing"
+        comment: "PARTIAL. POST /api/ai/analyze-nutrition with food_description='Grilled chicken with rice'+quantity_grams=200 returns 200 with all required keys (food_name, calories, protein_g, carbs_g, fat_g, quality_grade, processing_level, health_notes) — PASS. Empty payload correctly returns 400 — PASS. IMAGE input with the 1x1 transparent PNG returns 500: 'litellm.BadRequestError: OpenAIException - Budget has been exceeded! Current cost: 0.001475, Max budget: 0.001'. This appears to be an EMERGENT_LLM_KEY budget cap on the gpt-4o (vision) model. Image-path code is correct (uses ImageContent + gpt-4o), but execution fails at provider. Main agent needs to (a) raise the Emergent LLM budget OR (b) configure a different OpenAI key/model, OR (c) make text fallback when vision budget exceeded."
+
+  - task: "Delivery Partnership Model (apply/list/activate/api-key/auto-route)"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: "ALL PASS. POST /api/delivery/partner-apply (no auth) accepted the application and stored it with status=pending. GET /api/delivery/partners (admin) returned 3 partners including Swift Riders MENA (active) + Amman Express Delivery (pending) + the new application. PUT /api/delivery/partners/{id} with {status:active, commission_percent:10} activated Amman Express, generated 64-char api_key, persisted commission. GET /api/delivery/partners/{id}/api-key returned the key. GET /api/delivery/auto-route?city=Riyadh returned Swift Riders MENA (active, rating 4.7, commission 12%, eta 25min). GET /api/delivery/auto-route?city=Tokyo returned {found:false} correctly."
+
+  - task: "Order Workflow vendor-action (accept/reject + auto-dispatch)"
+    implemented: true
+    working: false
+    file: "/app/backend/server.py"
+    stuck_count: 1
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: false
+        agent: "testing"
+        comment: "FAIL — 500 Internal Server Error on BOTH accept and reject paths. Root cause: server.py lines 1216, 1246 reference order['user_id'] inside the notification insert, but the order document is created with key 'customer_id' (server.py line 493). This raises KeyError: 'user_id'. Order status update partially executes before the crash. FIX: change order['user_id'] to order['customer_id'] in vendor_action_on_order (lines 1216 and 1246) AND in partner_webhook (line 1280). Also note: order creation does not persist 'city'/'country', so auto-dispatch routing will never match a partner even if the bug is fixed — order endpoint should accept/store city+country (or extract from delivery_address) to enable auto-dispatch."
+
+  - task: "Partner Webhook (status updates from delivery companies)"
+    implemented: true
+    working: false
+    file: "/app/backend/server.py"
+    stuck_count: 1
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: false
+        agent: "testing"
+        comment: "PARTIAL. Invalid api_key correctly returns 401 — PASS. Valid api_key + status=picked_up returns 500: KeyError on order['user_id'] at server.py line 1280 (same root cause as vendor-action; orders store 'customer_id' not 'user_id'). The order status update + driver fields persist BEFORE the crash, and for status='delivered' the partner.total_deliveries IS incremented (verified: before=0, after=1), but the endpoint then 500s on notification insert. FIX: same as vendor-action — change order['user_id'] to order['customer_id'] on line 1280."
+
+  - task: "Vendor Analytics dashboard data"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: "PASS. GET /api/vendor/analytics returned has_store=True with vendor object and all required fields: total_sales, total_orders, total_products, favorites_vendor, favorites_products, review_count, rating, ad_impressions, ad_clicks, top_products array, daily_sales_7d array of exactly 7 entries."
+
+  - task: "Banking Settings (admin only with secret masking)"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: "ALL PASS. GET /api/admin/banking (admin) returns BankingSettings. PUT with {bank_name, iban, stripe_secret_key} persists. GET after PUT returns bank_name='Test Bank' and iban='SA0380...' in plain text but stripe_secret_key returned masked as 'sk_t••••••••••••••••xxxx' (correct format: first 4 + bullets + last 4). PUT as non-admin (customer) correctly returns 403."
+
 metadata:
   created_by: "main_agent"
-  version: "3.0"
-  test_sequence: 2
+  version: "4.0"
+  test_sequence: 3
 
 test_plan:
-  current_focus: []
-  stuck_tasks: []
+  current_focus:
+    - "Order Workflow vendor-action (accept/reject + auto-dispatch)"
+    - "Partner Webhook (status updates from delivery companies)"
+    - "AI Nutrition Analysis (text + image)"
+  stuck_tasks:
+    - "Order Workflow vendor-action (accept/reject + auto-dispatch)"
+    - "Partner Webhook (status updates from delivery companies)"
   test_all: false
-  test_priority: "high_first"
+  test_priority: "stuck_first"
 
 agent_communication:
   - agent: "main"
@@ -256,3 +333,5 @@ agent_communication:
     message: "Backend testing complete — 32/32 tests PASSED."
   - agent: "testing"
     message: "Frontend testing complete — ALL P1-P5 PASS. Home redesign verified (Tayyib branding, AI hero, sponsored carousel, categories, vendor plans CTA, language toggle with Arabic). Vendor Plans screen shows 4 tiers with correct prices ($1.99/$9.99/$29.99/$299.99) and POPULAR badge. Login flows work for all roles (vendor, delivery, admin). Vendor dashboard shows ads/plans links → /vendor/ads has new-ad-btn. Delivery dashboard → earnings-btn → /delivery/earnings shows $0.00 state. Admin dashboard has all 7 tabs (overview/users/orders/compliance/commission/plans/ads); Commission tab has all 4 inputs + save button; Plans tab lists 4 plans; Ads tab shows ads with impressions/clicks. Regression: marketplace/ai-coach/recipes/community/cart/compliance all load without errors. No critical bugs found."
+  - agent: "testing"
+    message: "NEW FEATURE TESTING — 27/32 PASS. CRITICAL BUG: vendor-action (POST /orders/{oid}/vendor-action) and partner webhook (POST /delivery/webhook/status) both return 500 due to KeyError 'user_id' in server.py lines 1216, 1246, 1280 — they reference order['user_id'] but orders are stored with key 'customer_id' (line 493). Status updates and total_deliveries increment partially succeed before the crash. Fix: replace order['user_id'] with order['customer_id'] in those three lines. SECONDARY: AI nutrition image-input path returns 500 due to OpenAI/Emergent LLM budget cap ('Budget has been exceeded! Current cost: 0.001475, Max budget: 0.001') — not a code bug, needs budget increase or fallback. AI text path, banking settings (with secret masking), vendor analytics, delivery partnership (apply/list/activate/api-key/auto-route Riyadh/Tokyo), and full regression (vendor-plans, ads/featured, delivery/settings, products, my/orders, auth/me) ALL PASS."

@@ -41,7 +41,7 @@ export default function Index() {
     { route: '/store-locator', icon: 'map-marker-radius', label: t('storeLocator'), sub: t('searchCity'), color: '#7BBED8' },
     { route: '/community', icon: 'forum-outline', label: t('community'), sub: t('stories'), color: '#D87BC7' },
     { route: '/subscriptions', icon: 'package-variant', label: t('foodBoxes'), sub: t('foodBoxesSub'), color: '#9FE870' },
-    { route: '/compliance', icon: 'shield-check', label: t('cta_compliance'), sub: 'Official', color: colors.primary },
+    { route: '/delivery-partnership', icon: 'truck-delivery', label: lang === 'ar' ? 'شراكة التوصيل' : 'Delivery Partners', sub: lang === 'ar' ? 'انضم كشركة توصيل' : 'Join as delivery company', color: '#E8B86C' },
   ];
 
   return (
@@ -243,6 +243,23 @@ export default function Index() {
               <Text style={[styles.vbSub, isRTL && { textAlign: 'right' }]}>{t('vendorPlansSub')}</Text>
             </View>
             <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={22} color={colors.primary} />
+          </View>
+        </TouchableOpacity>
+
+        {/* ========== REGULATORY COMPLIANCE BANNER (must remain prominent) ========== */}
+        <TouchableOpacity testID="compliance-cta" style={[styles.vendorBanner, { borderColor: colors.accent + '88' }]} onPress={() => router.push('/compliance')}>
+          <View style={[styles.vbInner, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+            <View style={[styles.vbIcon, { backgroundColor: colors.accent }]}>
+              <MaterialCommunityIcons name="shield-star" size={28} color={colors.bg} />
+            </View>
+            <View style={{ flex: 1, marginHorizontal: 12 }}>
+              <View style={[styles.vbTag, { backgroundColor: colors.accent + '33' }, isRTL && { alignSelf: 'flex-end' }]}>
+                <Text style={[styles.vbTagTxt, { color: colors.accent }]}>{lang === 'ar' ? 'للهيئات الرسمية' : 'OFFICIAL BODIES'}</Text>
+              </View>
+              <Text style={[styles.vbTitle, isRTL && { textAlign: 'right' }]}>{t('cta_compliance')}</Text>
+              <Text style={[styles.vbSub, isRTL && { textAlign: 'right' }]}>{lang === 'ar' ? 'تواصل مع الجهات الرسمية للموافقات والتنظيم — نرد خلال 24 ساعة' : 'Government & regulatory bodies — contact us for approvals (24h response)'}</Text>
+            </View>
+            <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={22} color={colors.accent} />
           </View>
         </TouchableOpacity>
 

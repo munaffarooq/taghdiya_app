@@ -117,7 +117,7 @@ export default function VendorDashboard() {
                   </View>
                 </View>
 
-                {/* Vendor Tools: Plans + Ads */}
+                {/* Vendor Tools: Plans + Ads + Analytics */}
                 <View style={[{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 10, marginTop: space.md }]}>
                   <TouchableOpacity testID="vendor-plans-link" style={styles.toolCard} onPress={() => router.push('/vendor-plans')}>
                     <Ionicons name="diamond" size={22} color={colors.primary} />
@@ -128,6 +128,11 @@ export default function VendorDashboard() {
                     <Ionicons name="megaphone" size={22} color={colors.accent} />
                     <Text style={styles.toolTitle}>{t('myAds')}</Text>
                     <Text style={styles.toolSub}>{t('advertiseWithUs')}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity testID="vendor-analytics-link" style={styles.toolCard} onPress={() => router.push('/vendor/analytics')}>
+                    <Ionicons name="bar-chart" size={22} color="#7BBED8" />
+                    <Text style={styles.toolTitle}>{lang === 'ar' ? 'التحليلات' : 'Analytics'}</Text>
+                    <Text style={styles.toolSub}>{lang === 'ar' ? 'مبيعات وزوار' : 'Sales & visitors'}</Text>
                   </TouchableOpacity>
                 </View>
 

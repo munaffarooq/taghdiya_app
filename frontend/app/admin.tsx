@@ -7,7 +7,7 @@ import { useI18n } from '../src/i18n';
 import { useAuth } from '../src/auth';
 import { colors, radius, space } from '../src/theme';
 
-type Tab = 'overview' | 'users' | 'orders' | 'compliance' | 'commission' | 'plans' | 'ads';
+type Tab = 'overview' | 'users' | 'orders' | 'compliance' | 'commission' | 'plans' | 'ads' | 'partners' | 'banking';
 
 export default function Admin() {
   const router = useRouter();
@@ -29,11 +29,13 @@ export default function Admin() {
   useEffect(() => {
     if (!user || user.role !== 'admin') return;
     if (tab === 'overview') return;
+    if (tab === 'banking') { router.push('/admin/banking'); return; }
     setLoading(true); setData([]);
     let path: string;
     if (tab === 'compliance') path = '/compliance/submissions';
     else if (tab === 'plans') path = '/vendor-plans';
-    else if (tab === 'ads') path = '/admin/orders'; // we'll fetch all ads via featured (admin sees all via no auth)
+    else if (tab === 'partners') path = '/delivery/partners';
+    else if (tab === 'ads') path = '/admin/orders';
     else if (tab === 'commission') {
       api('/delivery/settings').then(setCommission).catch(() => {}).finally(() => setLoading(false));
       return;
@@ -41,7 +43,6 @@ export default function Admin() {
     else path = `/admin/${tab}`;
 
     if (tab === 'ads') {
-      // For admin: fetch all ads regardless of placement
       Promise.all([
         fetch(`${process.env.EXPO_PUBLIC_BACKEND_URL}/api/ads/featured?placement=home_hero`).then(r => r.json()),
         fetch(`${process.env.EXPO_PUBLIC_BACKEND_URL}/api/ads/featured?placement=home_featured`).then(r => r.json()),
@@ -50,6 +51,15 @@ export default function Admin() {
       api(path).then(setData).catch(() => {}).finally(() => setLoading(false));
     }
   }, [tab]);
+
+  const togglePartnerStatus = async (pid: string, currentStatus: string) => {
+    const newStatus = currentStatus === 'active' ? 'suspended' : 'active';
+    try {
+      await api(`/delivery/partners/${pid}`, { method: 'PUT', body: { status: newStatus } });
+      const refreshed = await api('/delivery/partners');
+      setData(refreshed);
+    } catch (e: any) { Alert.alert('Error', e.message); }
+  };
 
   const saveCommission = async () => {
     if (!commission) return;
@@ -71,6 +81,8 @@ export default function Admin() {
     { k: 'commission', l: t('commissionRate'), i: 'cash' },
     { k: 'plans', l: t('vendorPlans'), i: 'diamond' },
     { k: 'ads', l: t('myAds'), i: 'megaphone' },
+    { k: 'partners', l: lang === 'ar' ? 'شركاء التوصيل' : 'Partners', i: 'bicycle' },
+    { k: 'banking', l: lang === 'ar' ? 'البنك' : 'Banking', i: 'card' },
   ];
 
   return (
@@ -172,6 +184,27 @@ export default function Admin() {
             <Text style={styles.rowMeta}>{a.impressions} {t('impressions')} • {a.clicks} {t('clicks')} • ${a.spent} {lang === 'ar' ? 'أُنفق' : 'spent'}</Text>
           </View>
         ))}
+
+        {tab === 'partners' && data.map((p: any) => (
+          <View key={p.id} style={styles.row}>
+            <View style={[{ flexDirection: 'row', alignItems: 'center', gap: 8 }]}>
+              <MaterialCommunityIcons name="truck" size={18} color={p.status === 'active' ? colors.primary : colors.textMuted} />
+              <Text style={styles.rowName}>{p.company_name}</Text>
+              <View style={[styles.statusPill, { backgroundColor: p.status === 'active' ? colors.primary + '33' : p.status === 'pending' ? '#FFB34733' : '#FF6B6B33' }]}>
+                <Text style={[styles.statusPillTxt, { color: p.status === 'active' ? colors.primary : p.status === 'pending' ? '#FFB347' : '#FF6B6B' }]}>{p.status}</Text>
+              </View>
+            </View>
+            <Text style={styles.rowMeta}>{p.city}, {p.country} • Fleet: {p.fleet_size}</Text>
+            <Text style={styles.rowMeta}>{lang === 'ar' ? 'العمولة' : 'Commission'}: {p.commission_percent}% • {lang === 'ar' ? 'متوسط الوقت' : 'Avg time'}: {p.avg_delivery_time_minutes}min • ⭐ {p.rating.toFixed(1)}</Text>
+            <Text style={styles.rowMeta}>{lang === 'ar' ? 'التغطية' : 'Coverage'}: {(p.coverage_cities || []).join(', ')}</Text>
+            <Text style={styles.rowMeta}>{lang === 'ar' ? 'إجمالي التوصيلات' : 'Total Deliveries'}: {p.total_deliveries}</Text>
+            <TouchableOpacity testID={`toggle-partner-${p.id}`} style={[styles.toggleBtn, p.status !== 'active' && { backgroundColor: colors.primary }]} onPress={() => togglePartnerStatus(p.id, p.status)}>
+              <Text style={[styles.toggleBtnTxt, p.status !== 'active' && { color: colors.primaryText }]}>
+                {p.status === 'active' ? (lang === 'ar' ? 'تعليق' : 'Suspend') : (lang === 'ar' ? 'تفعيل' : 'Activate')}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        ))}
       </ScrollView>
     </SafeAreaView>
   );
@@ -208,4 +241,8 @@ const styles = StyleSheet.create({
   input: { backgroundColor: colors.card, color: colors.text, padding: 12, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, fontSize: 14 },
   saveBtn: { backgroundColor: colors.primary, padding: 14, borderRadius: radius.full, alignItems: 'center', marginTop: 8 },
   saveBtnTxt: { color: colors.primaryText, fontWeight: '800', fontSize: 14 },
+  statusPill: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 },
+  statusPillTxt: { fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1 },
+  toggleBtn: { marginTop: 8, paddingHorizontal: 14, paddingVertical: 8, borderRadius: radius.full, backgroundColor: colors.cardHi, alignSelf: 'flex-start' },
+  toggleBtnTxt: { color: colors.text, fontSize: 12, fontWeight: '800' },
 });

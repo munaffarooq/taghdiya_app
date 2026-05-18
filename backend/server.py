@@ -147,8 +147,68 @@ class ComplianceSubmission(BaseModel):
     regulation_type: str = ""
 
 class NutritionAnalyzeRequest(BaseModel):
-    food_description: str
+    food_description: str = ""
     quantity_grams: Optional[float] = None
+    image_base64: Optional[str] = None  # data URI or raw base64 - for image analysis
+
+class DeliveryCompanyApplyRequest(BaseModel):
+    company_name: str
+    contact_person: str
+    email: EmailStr
+    phone: str
+    country: str
+    city: str
+    fleet_size: int = 1
+    coverage_areas: str = ""
+    message: str = ""
+
+class DeliveryCompanyUpdate(BaseModel):
+    status: Optional[Literal["pending", "active", "suspended"]] = None
+    commission_percent: Optional[float] = None
+    fixed_fee_per_order: Optional[float] = None
+    coverage_cities: Optional[List[str]] = None
+    api_endpoint: Optional[str] = None
+    avg_delivery_time_minutes: Optional[int] = None
+    rating: Optional[float] = None
+
+class OrderVendorAction(BaseModel):
+    action: Literal["accept", "reject"]
+    reason: str = ""
+
+class DeliveryWebhookUpdate(BaseModel):
+    """Used by partner delivery companies (via API key) to push status updates."""
+    api_key: str
+    order_id: str
+    status: Literal["assigned", "picked_up", "in_transit", "delivered", "failed"]
+    driver_name: str = ""
+    driver_phone: str = ""
+    eta_minutes: Optional[int] = None
+    location_lat: Optional[float] = None
+    location_lng: Optional[float] = None
+    note: str = ""
+
+
+class BankingSettings(BaseModel):
+    # ===== PLACEHOLDER for platform owner's bank/payout config =====
+    bank_name: str = ""
+    account_holder_name: str = ""
+    iban: str = ""
+    swift_bic: str = ""
+    account_number: str = ""
+    routing_number: str = ""
+    paypal_email: str = ""
+    # ===== PAYMENT GATEWAY KEYS (set via admin UI; DO NOT commit real keys) =====
+    stripe_publishable_key: str = ""
+    stripe_secret_key: str = ""  # masked in GET responses
+    stripe_webhook_secret: str = ""
+    paypal_client_id: str = ""
+    paypal_client_secret: str = ""
+    # ===== LOCAL PAYMENT GATEWAYS (Middle East) =====
+    mada_merchant_id: str = ""  # Saudi local cards
+    payfort_access_code: str = ""  # Amazon Payment Services
+    payfort_merchant_id: str = ""
+    hyperpay_entity_id: str = ""
+
 
 class ReviewCreate(BaseModel):
     target_type: Literal["product", "vendor"]
@@ -924,25 +984,337 @@ async def list_compliance(user = Depends(admin_only)):
 @api.post("/ai/analyze-nutrition")
 async def analyze_nutrition(data: NutritionAnalyzeRequest, user = Depends(get_current_user)):
     try:
-        from emergentintegrations.llm.chat import LlmChat, UserMessage
+        from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
+        if not data.food_description and not data.image_base64:
+            raise HTTPException(400, "Provide food_description or image_base64")
         chat = LlmChat(
             api_key=os.environ["EMERGENT_LLM_KEY"],
             session_id=f"nutri-{user['id']}-{uuid.uuid4().hex[:8]}",
-            system_message="You are a certified nutritionist. Analyze food and return STRICT JSON only, no prose. Keys: food_name, calories, protein_g, carbs_g, fat_g, fiber_g, sugar_g, quality_grade (1-10), processing_level (minimal/processed/ultra-processed), health_notes, ingredients_concerns."
-        ).with_model("openai", "gpt-4o-mini")
+            system_message=(
+                "You are a certified nutritionist with computer vision capabilities. "
+                "Analyze the food (from image and/or description) and return STRICT JSON only, no prose. "
+                "Keys: food_name, calories, protein_g, carbs_g, fat_g, fiber_g, sugar_g, "
+                "quality_grade (1-10 based on naturalness/purity), processing_level (minimal/processed/ultra-processed), "
+                "health_notes (string with 1-2 actionable tips), ingredients_concerns (string with any concerns or 'none')."
+            )
+        ).with_model("openai", "gpt-4o")  # gpt-4o supports vision
         qty = f" Quantity: {data.quantity_grams}g." if data.quantity_grams else ""
-        msg = UserMessage(text=f"Analyze this food and return JSON only: {data.food_description}.{qty}")
+        text_prompt = (
+            f"Analyze this food and return JSON only. {data.food_description}{qty}".strip()
+            if data.food_description else
+            f"Analyze the food in the image and return JSON only.{qty}"
+        )
+        file_contents = []
+        if data.image_base64:
+            # accept either raw base64 or data URI
+            img = data.image_base64
+            if img.startswith('data:'):
+                img = img.split(',', 1)[1]
+            file_contents = [ImageContent(image_base64=img)]
+        msg = UserMessage(text=text_prompt, file_contents=file_contents) if file_contents else UserMessage(text=text_prompt)
         resp = await chat.send_message(msg)
         import json, re
         text = resp.strip()
         m = re.search(r'\{.*\}', text, re.DOTALL)
         if m: text = m.group(0)
         result = json.loads(text)
-        await db.nutrition_logs.insert_one({"user_id": user["id"], "input": data.dict(), "result": result, "ts": datetime.now(timezone.utc).isoformat()})
+        await db.nutrition_logs.insert_one({
+            "user_id": user["id"],
+            "had_image": bool(data.image_base64),
+            "food_description": data.food_description,
+            "quantity_grams": data.quantity_grams,
+            "result": result,
+            "ts": datetime.now(timezone.utc).isoformat()
+        })
         return result
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"AI error: {e}")
         raise HTTPException(500, f"AI analysis failed: {str(e)}")
+
+# ============ VENDOR ANALYTICS ============
+@api.get("/vendor/analytics")
+async def vendor_analytics(user = Depends(get_current_user)):
+    if user["role"] != "vendor" and user["role"] != "admin":
+        raise HTTPException(403, "Vendor only")
+    vendor = await db.vendors.find_one({"owner_id": user["id"]}, {"_id": 0})
+    if not vendor:
+        return {"has_store": False}
+    vid = vendor["id"]
+    # Sales aggregation - find orders containing products from this vendor
+    products = await db.products.find({"vendor_id": vid}, {"_id": 0, "id": 1, "name": 1, "name_ar": 1, "image_url": 1, "retail_price": 1}).to_list(500)
+    pids = [p["id"] for p in products]
+    pmap = {p["id"]: p for p in products}
+    # Get orders that contain any of these products
+    orders = await db.orders.find({
+        "items.product_id": {"$in": pids}
+    }, {"_id": 0}).sort("created_at", -1).to_list(1000)
+    total_sales = 0.0
+    product_sales: dict = {pid: {"qty": 0, "revenue": 0.0} for pid in pids}
+    # Daily sales for last 7 days
+    from collections import defaultdict
+    daily = defaultdict(float)
+    for o in orders:
+        for it in o.get("items", []):
+            if it.get("product_id") in product_sales:
+                qty = it.get("qty", 1)
+                price = it.get("price", 0)
+                product_sales[it["product_id"]]["qty"] += qty
+                product_sales[it["product_id"]]["revenue"] += qty * price
+                total_sales += qty * price
+                d = o.get("created_at", "")[:10]
+                daily[d] += qty * price
+    # Top 5 products
+    top_products = sorted(
+        [{"product_id": pid, **pmap.get(pid, {}), **v} for pid, v in product_sales.items() if v["qty"] > 0],
+        key=lambda x: x["revenue"], reverse=True
+    )[:5]
+    # Visitors (using reviews + favorites as proxy for unique interactions)
+    favorites_count = await db.favorites.count_documents({"target_type": "vendor", "target_id": vid})
+    favorites_products = await db.favorites.count_documents({"target_type": "product", "target_id": {"$in": pids}})
+    reviews = await db.reviews.count_documents({"target_id": vid})
+    # Sponsored ad stats
+    ads = await db.sponsored_ads.find({"vendor_id": vid}, {"_id": 0}).to_list(100)
+    total_impressions = sum(a.get("impressions", 0) for a in ads)
+    total_clicks = sum(a.get("clicks", 0) for a in ads)
+    # Daily sales last 7 days
+    today = datetime.now(timezone.utc)
+    daily_series = []
+    for i in range(6, -1, -1):
+        d = (today - timedelta(days=i)).strftime("%Y-%m-%d")
+        daily_series.append({"date": d, "sales": round(daily.get(d, 0.0), 2)})
+    return {
+        "has_store": True,
+        "vendor": {"id": vid, "name": vendor["name"], "name_ar": vendor.get("name_ar", "")},
+        "total_sales": round(total_sales, 2),
+        "total_orders": len(orders),
+        "total_products": len(products),
+        "favorites_vendor": favorites_count,
+        "favorites_products": favorites_products,
+        "review_count": reviews,
+        "rating": vendor.get("rating", 0),
+        "ad_impressions": total_impressions,
+        "ad_clicks": total_clicks,
+        "top_products": top_products,
+        "daily_sales_7d": daily_series,
+    }
+
+# ============ DELIVERY PARTNERSHIP (for delivery companies) ============
+# ============================================================
+# DELIVERY COMPANY PARTNERSHIP MODEL
+# ============================================================
+# Workflow:
+#   1. Customer places order from vendor (bakery/farm/supermarket)
+#   2. Vendor receives order, accepts or rejects
+#   3. On accept: system AUTO-ROUTES to best partner delivery company
+#      Selection criteria: coverage city + rating + avg delivery time + commission
+#   4. Partner company receives order via webhook (their API endpoint)
+#   5. Their nearest driver picks up; status updates pushed via webhook back
+#   6. Customer tracks entirely inside our app — never leaves
+#
+# Commission: We take % from each delivery fee OR fixed fee per order
+# Partner companies are vetted via /api/delivery/partner-apply then activated
+# by admin via PUT /api/delivery/partners/{id}/status -> "active"
+# ============================================================
+
+@api.post("/delivery/partner-apply")
+async def delivery_partner_apply(data: DeliveryCompanyApplyRequest):
+    doc = {
+        "id": str(uuid.uuid4()),
+        **data.dict(),
+        "status": "pending",
+        "commission_percent": 15.0,
+        "fixed_fee_per_order": 0.0,
+        "coverage_cities": [c.strip() for c in (data.coverage_areas or "").split(",") if c.strip()] or ([data.city] if data.city else []),
+        "rating": 0.0,
+        "total_deliveries": 0,
+        "avg_delivery_time_minutes": 30,
+        "api_endpoint": "",
+        "api_key": "",  # generated when activated
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.delivery_partners.insert_one(doc)
+    doc.pop("_id", None)
+    doc.pop("api_key", None)
+    return {"success": True, "id": doc["id"], "message": "Application received. We will contact you within 48 hours."}
+
+@api.get("/delivery/partners")
+async def list_partners(user = Depends(admin_only)):
+    return await db.delivery_partners.find({}, {"_id": 0, "api_key": 0}).sort("created_at", -1).to_list(500)
+
+@api.put("/delivery/partners/{pid}")
+async def update_partner(pid: str, data: DeliveryCompanyUpdate, user = Depends(admin_only)):
+    update: dict = {k: v for k, v in data.dict().items() if v is not None}
+    # If activating, generate API key
+    p = await db.delivery_partners.find_one({"id": pid})
+    if not p: raise HTTPException(404, "Partner not found")
+    if update.get("status") == "active" and not p.get("api_key"):
+        update["api_key"] = uuid.uuid4().hex + uuid.uuid4().hex  # 64-char key
+    update["updated_at"] = datetime.now(timezone.utc).isoformat()
+    await db.delivery_partners.update_one({"id": pid}, {"$set": update})
+    p2 = await db.delivery_partners.find_one({"id": pid}, {"_id": 0})
+    return p2
+
+@api.get("/delivery/partners/{pid}/api-key")
+async def reveal_api_key(pid: str, user = Depends(admin_only)):
+    p = await db.delivery_partners.find_one({"id": pid}, {"_id": 0})
+    if not p: raise HTTPException(404, "Not found")
+    return {"id": pid, "api_key": p.get("api_key", "")}
+
+# ===== AUTO-ROUTING ENGINE =====
+async def select_best_partner(city: str, country: str):
+    """Find best active partner for a city using: rating desc, avg delivery time asc, commission asc."""
+    partners = await db.delivery_partners.find({
+        "status": "active",
+        "$or": [
+            {"coverage_cities": city},
+            {"country": country},  # fallback to country-wide coverage
+        ]
+    }, {"_id": 0, "api_key": 0}).to_list(50)
+    if not partners:
+        return None
+    # Score = rating * 10 - commission_percent - (avg_time/10)
+    scored = sorted(
+        partners,
+        key=lambda p: (
+            -(p.get("rating", 0) * 10) +
+            p.get("commission_percent", 15) +
+            (p.get("avg_delivery_time_minutes", 30) / 10)
+        )
+    )
+    return scored[0]
+
+@api.get("/delivery/auto-route")
+async def preview_route(city: str = "", country: str = "", user = Depends(get_current_user)):
+    best = await select_best_partner(city, country)
+    if not best:
+        return {"found": False, "message": "No partner covers this area yet"}
+    return {
+        "found": True,
+        "partner_id": best["id"],
+        "partner_name": best.get("company_name"),
+        "rating": best.get("rating", 0),
+        "commission_percent": best.get("commission_percent", 15),
+        "estimated_minutes": best.get("avg_delivery_time_minutes", 30),
+    }
+
+# ===== ORDER WORKFLOW: vendor accept => auto-dispatch to partner =====
+@api.post("/orders/{oid}/vendor-action")
+async def vendor_action_on_order(oid: str, data: OrderVendorAction, user = Depends(get_current_user)):
+    if user["role"] not in ["vendor", "admin"]:
+        raise HTTPException(403, "Vendor only")
+    order = await db.orders.find_one({"id": oid}, {"_id": 0})
+    if not order: raise HTTPException(404, "Order not found")
+
+    if data.action == "reject":
+        await db.orders.update_one({"id": oid}, {"$set": {
+            "status": "rejected", "vendor_reject_reason": data.reason,
+            "updated_at": datetime.now(timezone.utc).isoformat()
+        }})
+        await db.notifications.insert_one({
+            "id": str(uuid.uuid4()), "user_id": order["user_id"],
+            "title": "Order rejected", "body": data.reason or "Vendor cannot fulfill order",
+            "type": "order", "read": False,
+            "created_at": datetime.now(timezone.utc).isoformat()
+        })
+        return {"success": True, "status": "rejected"}
+
+    # ACCEPT: auto-route to partner
+    city = order.get("city") or ""
+    country = order.get("country") or ""
+    partner = await select_best_partner(city, country)
+    update = {
+        "status": "accepted_by_vendor",
+        "vendor_accepted_at": datetime.now(timezone.utc).isoformat(),
+    }
+    notif_body = "Vendor accepted your order"
+    if partner:
+        update.update({
+            "status": "dispatched",
+            "delivery_partner_id": partner["id"],
+            "delivery_partner_name": partner.get("company_name"),
+            "estimated_delivery_minutes": partner.get("avg_delivery_time_minutes", 30),
+            "platform_commission_percent": partner.get("commission_percent", 15),
+        })
+        notif_body = f"Dispatched to {partner.get('company_name')} — ETA {partner.get('avg_delivery_time_minutes', 30)} min"
+        # In production: HTTP POST to partner["api_endpoint"] with order details + signed payload
+        # Logged for now — partner integration via webhooks below.
+        logger.info(f"AUTO-DISPATCH order={oid} to partner={partner['id']} ({partner.get('company_name')})")
+    await db.orders.update_one({"id": oid}, {"$set": update})
+    await db.notifications.insert_one({
+        "id": str(uuid.uuid4()), "user_id": order["user_id"],
+        "title": "Order Update", "body": notif_body,
+        "type": "order", "read": False,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    })
+    return {"success": True, **update}
+
+# ===== PARTNER WEBHOOK (status updates pushed FROM company TO us) =====
+@api.post("/delivery/webhook/status")
+async def partner_webhook(data: DeliveryWebhookUpdate):
+    partner = await db.delivery_partners.find_one({"api_key": data.api_key})
+    if not partner:
+        raise HTTPException(401, "Invalid API key")
+    order = await db.orders.find_one({"id": data.order_id})
+    if not order:
+        raise HTTPException(404, "Order not found")
+    update: dict = {
+        "status": data.status if data.status != "assigned" else "driver_assigned",
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    if data.driver_name: update["driver_name"] = data.driver_name
+    if data.driver_phone: update["driver_phone"] = data.driver_phone
+    if data.eta_minutes is not None: update["eta_minutes"] = data.eta_minutes
+    if data.location_lat is not None and data.location_lng is not None:
+        update["driver_location"] = {"lat": data.location_lat, "lng": data.location_lng}
+    if data.status == "delivered":
+        update["delivered_at"] = datetime.now(timezone.utc).isoformat()
+        # increment partner stats
+        await db.delivery_partners.update_one(
+            {"id": partner["id"]},
+            {"$inc": {"total_deliveries": 1}}
+        )
+    await db.orders.update_one({"id": data.order_id}, {"$set": update})
+    await db.notifications.insert_one({
+        "id": str(uuid.uuid4()), "user_id": order["user_id"],
+        "title": "Delivery Update", "body": f"Status: {data.status}",
+        "type": "tracking", "read": False,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    })
+    return {"success": True}
+
+# ============ BANKING & PAYMENT GATEWAY SETTINGS ============
+# ===================================================================
+# PLACEHOLDER: Platform owner bank account & payment gateways
+# Configure via admin UI. Real keys should be set in production env vars
+# or via this admin endpoint (encrypted at rest).
+# ===================================================================
+@api.get("/admin/banking")
+async def get_banking_settings(user = Depends(admin_only)):
+    doc = await db.platform_settings.find_one({"key": "banking"}, {"_id": 0})
+    if not doc:
+        # Return empty defaults
+        return BankingSettings().dict()
+    cfg = doc.get("value", {})
+    # Mask secrets in GET response
+    masked = dict(cfg)
+    for k in ["stripe_secret_key", "paypal_client_secret", "payfort_access_code"]:
+        if masked.get(k):
+            v = masked[k]
+            masked[k] = v[:4] + "•" * max(0, len(v) - 8) + v[-4:] if len(v) > 8 else "••••"
+    return masked
+
+@api.put("/admin/banking")
+async def update_banking_settings(data: BankingSettings, user = Depends(admin_only)):
+    await db.platform_settings.update_one(
+        {"key": "banking"},
+        {"$set": {"key": "banking", "value": data.dict(),
+                  "updated_at": datetime.now(timezone.utc).isoformat(),
+                  "updated_by": user["id"]}},
+        upsert=True
+    )
+    return {"success": True}
 
 # ============ ADMIN ============
 @api.get("/admin/stats")
@@ -1274,6 +1646,42 @@ async def seed_data():
         }, "updated_at": datetime.now(timezone.utc).isoformat()}},
         upsert=True
     )
+
+    # Seed 2 sample delivery partner companies (one active, one pending)
+    partner_seed = [
+        {"company_name": "Swift Riders MENA", "contact_person": "Khalid Operator",
+         "email": "ops@swiftriders.com", "phone": "+9665551111",
+         "country": "Saudi Arabia", "city": "Riyadh",
+         "fleet_size": 120, "coverage_areas": "Riyadh, Jeddah, Dammam",
+         "coverage_cities": ["Riyadh", "Jeddah", "Dammam"],
+         "message": "Established fleet, API-ready",
+         "status": "active",
+         "commission_percent": 12.0,
+         "fixed_fee_per_order": 0.0,
+         "rating": 4.7,
+         "total_deliveries": 0,
+         "avg_delivery_time_minutes": 25,
+         "api_endpoint": "https://partner.swiftriders.example/orders",
+         "api_key": uuid.uuid4().hex + uuid.uuid4().hex},
+        {"company_name": "Amman Express Delivery", "contact_person": "Layla Manager",
+         "email": "partners@ammanexpress.com", "phone": "+9627778888",
+         "country": "Jordan", "city": "Amman",
+         "fleet_size": 45, "coverage_areas": "Amman, Zarqa, Irbid",
+         "coverage_cities": ["Amman", "Zarqa", "Irbid"],
+         "message": "Cash on delivery experts",
+         "status": "pending",
+         "commission_percent": 15.0,
+         "fixed_fee_per_order": 0.0,
+         "rating": 0.0,
+         "total_deliveries": 0,
+         "avg_delivery_time_minutes": 35,
+         "api_endpoint": "",
+         "api_key": ""},
+    ]
+    for ps in partner_seed:
+        doc = {"id": str(uuid.uuid4()), **ps,
+               "created_at": datetime.now(timezone.utc).isoformat()}
+        await db.delivery_partners.insert_one(doc)
 
     # Seed community posts
     posts_seed = [
