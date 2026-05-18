@@ -43,14 +43,14 @@ export default function Profile() {
 
         <Text style={styles.section}>{t('myOrders')} ({orders.length})</Text>
         {orders.map((o: any) => (
-          <View key={o.id} style={styles.orderCard} testID={`order-${o.id}`}>
+          <TouchableOpacity key={o.id} testID={`order-${o.id}`} style={styles.orderCard} onPress={() => router.push(`/track/${o.id}`)}>
             <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', justifyContent: 'space-between' }}>
               <Text style={styles.orderId}>#{o.id.slice(0, 8)}</Text>
               <Text style={[styles.orderStatus, { color: colors.primary }]}>{o.status}</Text>
             </View>
             <Text style={styles.orderItems}>{o.items.length} items • ${o.total}</Text>
-            <Text style={styles.orderMeta}>{o.payment_method.toUpperCase()} • {o.payment_status}</Text>
-          </View>
+            <Text style={styles.orderMeta}>{o.payment_method.toUpperCase()} • Tap to track</Text>
+          </TouchableOpacity>
         ))}
 
         <TouchableOpacity testID="logout-btn" style={styles.logoutBtn} onPress={async () => { await logout(); router.replace('/'); }}>

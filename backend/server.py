@@ -54,6 +54,8 @@ class Vendor(BaseModel):
     address: str = ""
     country: str = ""
     city: str = ""
+    latitude: float = 0.0
+    longitude: float = 0.0
     rating: float = 0.0
     review_count: int = 0
     verified: bool = False
@@ -72,6 +74,8 @@ class VendorCreate(BaseModel):
     address: str = ""
     country: str = ""
     city: str = ""
+    latitude: float = 0.0
+    longitude: float = 0.0
 
 class Product(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
@@ -172,6 +176,39 @@ class RecipeCreate(BaseModel):
     fat_g: float = 0.0
     related_product_ids: List[str] = []
     category: str = "general"
+
+class SubscriptionPlanCreate(BaseModel):
+    name: str
+    name_ar: str = ""
+    description: str = ""
+    description_ar: str = ""
+    image_url: str = ""
+    price_per_week: float
+    items_count: int = 5
+    categories: List[str] = []
+    delivery_frequency: str = "weekly"  # weekly/biweekly/monthly
+
+class SubscribeRequest(BaseModel):
+    plan_id: str
+    delivery_address: str
+    phone: str
+
+class PostCreate(BaseModel):
+    title: str
+    body: str
+    image_url: str = ""
+    tags: List[str] = []
+
+class CommentCreate(BaseModel):
+    body: str
+
+class DeliveryStatusUpdate(BaseModel):
+    status: Literal["picked_up", "in_transit", "delivered", "cancelled"]
+    note: str = ""
+
+class FavoriteAdd(BaseModel):
+    target_type: Literal["product", "recipe", "vendor"]
+    target_id: str
 
 # ============ AUTH HELPERS ============
 def hash_password(pw: str) -> str:
@@ -437,6 +474,222 @@ async def create_recipe(data: RecipeCreate, user = Depends(get_current_user)):
     doc.pop("_id", None)
     return doc
 
+# ============ STORE LOCATOR ============
+@api.get("/vendors/nearby/search")
+async def nearby_vendors(country: Optional[str] = None, city: Optional[str] = None, type: Optional[str] = None):
+    query = {}
+    if country: query["country"] = {"$regex": country, "$options": "i"}
+    if city: query["city"] = {"$regex": city, "$options": "i"}
+    if type: query["type"] = type
+    return await db.vendors.find(query, {"_id": 0}).to_list(100)
+
+# ============ SUBSCRIPTIONS ============
+@api.get("/subscriptions/plans")
+async def list_plans():
+    return await db.subscription_plans.find({}, {"_id": 0}).to_list(100)
+
+@api.post("/subscriptions/plans")
+async def create_plan(data: SubscriptionPlanCreate, user = Depends(admin_only)):
+    plan = {"id": str(uuid.uuid4()), **data.dict(), "active": True,
+            "created_at": datetime.now(timezone.utc).isoformat()}
+    await db.subscription_plans.insert_one(plan)
+    plan.pop("_id", None)
+    return plan
+
+@api.post("/subscriptions/subscribe")
+async def subscribe(data: SubscribeRequest, user = Depends(get_current_user)):
+    plan = await db.subscription_plans.find_one({"id": data.plan_id}, {"_id": 0})
+    if not plan: raise HTTPException(404, "Plan not found")
+    sub = {
+        "id": str(uuid.uuid4()), "user_id": user["id"], "user_name": user["full_name"],
+        "plan_id": data.plan_id, "plan_name": plan["name"],
+        "price_per_week": plan["price_per_week"],
+        "delivery_address": data.delivery_address, "phone": data.phone,
+        "status": "active", "next_delivery": None,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.subscriptions.insert_one(sub)
+    sub.pop("_id", None)
+    return sub
+
+@api.get("/my/subscriptions")
+async def my_subscriptions(user = Depends(get_current_user)):
+    return await db.subscriptions.find({"user_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(100)
+
+@api.post("/subscriptions/{sid}/cancel")
+async def cancel_subscription(sid: str, user = Depends(get_current_user)):
+    s = await db.subscriptions.find_one({"id": sid})
+    if not s: raise HTTPException(404, "Not found")
+    if s["user_id"] != user["id"] and user["role"] != "admin":
+        raise HTTPException(403, "Forbidden")
+    await db.subscriptions.update_one({"id": sid}, {"$set": {"status": "cancelled"}})
+    return {"success": True}
+
+# ============ COMMUNITY ============
+@api.get("/posts")
+async def list_posts(limit: int = 50):
+    posts = await db.posts.find({}, {"_id": 0}).sort("created_at", -1).to_list(limit)
+    return posts
+
+@api.get("/posts/{pid}")
+async def get_post(pid: str):
+    p = await db.posts.find_one({"id": pid}, {"_id": 0})
+    if not p: raise HTTPException(404, "Not found")
+    comments = await db.comments.find({"post_id": pid}, {"_id": 0}).sort("created_at", 1).to_list(200)
+    return {"post": p, "comments": comments}
+
+@api.post("/posts")
+async def create_post(data: PostCreate, user = Depends(get_current_user)):
+    post = {
+        "id": str(uuid.uuid4()), "author_id": user["id"], "author_name": user["full_name"],
+        **data.dict(), "likes": 0, "comment_count": 0,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.posts.insert_one(post)
+    post.pop("_id", None)
+    return post
+
+@api.post("/posts/{pid}/like")
+async def like_post(pid: str, user = Depends(get_current_user)):
+    existing = await db.likes.find_one({"post_id": pid, "user_id": user["id"]})
+    if existing:
+        await db.likes.delete_one({"_id": existing["_id"]})
+        await db.posts.update_one({"id": pid}, {"$inc": {"likes": -1}})
+        return {"liked": False}
+    await db.likes.insert_one({"post_id": pid, "user_id": user["id"], "ts": datetime.now(timezone.utc).isoformat()})
+    await db.posts.update_one({"id": pid}, {"$inc": {"likes": 1}})
+    return {"liked": True}
+
+@api.post("/posts/{pid}/comments")
+async def add_comment(pid: str, data: CommentCreate, user = Depends(get_current_user)):
+    c = {"id": str(uuid.uuid4()), "post_id": pid, "author_id": user["id"],
+         "author_name": user["full_name"], "body": data.body,
+         "created_at": datetime.now(timezone.utc).isoformat()}
+    await db.comments.insert_one(c)
+    await db.posts.update_one({"id": pid}, {"$inc": {"comment_count": 1}})
+    c.pop("_id", None)
+    return c
+
+# ============ DELIVERY DASHBOARD ============
+@api.get("/delivery/available")
+async def delivery_available(user = Depends(get_current_user)):
+    if user["role"] not in ["delivery", "admin"]:
+        raise HTTPException(403, "Delivery role only")
+    return await db.orders.find({"status": "new", "delivery_assignee": None}, {"_id": 0}).sort("created_at", -1).to_list(50)
+
+@api.get("/delivery/my-orders")
+async def delivery_my_orders(user = Depends(get_current_user)):
+    if user["role"] not in ["delivery", "admin"]:
+        raise HTTPException(403, "Delivery role only")
+    return await db.orders.find({"delivery_assignee": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(100)
+
+@api.post("/delivery/claim/{oid}")
+async def delivery_claim(oid: str, user = Depends(get_current_user)):
+    if user["role"] not in ["delivery", "admin"]:
+        raise HTTPException(403, "Forbidden")
+    o = await db.orders.find_one({"id": oid})
+    if not o: raise HTTPException(404, "Order not found")
+    if o.get("delivery_assignee"):
+        raise HTTPException(400, "Already assigned")
+    await db.orders.update_one({"id": oid}, {"$set": {"delivery_assignee": user["id"], "delivery_assignee_name": user["full_name"], "status": "assigned"}})
+    await notify(o["customer_id"], "delivery", "Driver assigned",
+                 f"{user['full_name']} will deliver order #{oid[:8]}", f"/track/{oid}")
+    return {"success": True}
+
+@api.post("/delivery/update/{oid}")
+async def delivery_update(oid: str, data: DeliveryStatusUpdate, user = Depends(get_current_user)):
+    if user["role"] not in ["delivery", "admin"]:
+        raise HTTPException(403, "Forbidden")
+    o = await db.orders.find_one({"id": oid})
+    if not o: raise HTTPException(404, "Not found")
+    if user["role"] != "admin" and o.get("delivery_assignee") != user["id"]:
+        raise HTTPException(403, "Not yours")
+    status_map = {"picked_up": "in_transit", "in_transit": "in_transit", "delivered": "delivered", "cancelled": "cancelled"}
+    new_status = status_map.get(data.status, "in_transit")
+    await db.orders.update_one({"id": oid}, {"$set": {"status": new_status, "delivery_note": data.note,
+        "delivery_updated_at": datetime.now(timezone.utc).isoformat()}})
+    title_map = {"picked_up": "Order picked up", "in_transit": "Order on the way", "delivered": "Order delivered ✓", "cancelled": "Order cancelled"}
+    await notify(o["customer_id"], "delivery", title_map.get(data.status, "Order updated"),
+                 f"Order #{oid[:8]}", f"/track/{oid}")
+    return {"success": True, "status": new_status}
+
+# ============ NOTIFICATIONS ============
+async def notify(user_id: str, kind: str, title: str, body: str = "", link: str = ""):
+    await db.notifications.insert_one({
+        "id": str(uuid.uuid4()), "user_id": user_id, "kind": kind,
+        "title": title, "body": body, "link": link, "read": False,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    })
+
+@api.get("/notifications")
+async def list_notifications(user = Depends(get_current_user)):
+    notes = await db.notifications.find({"user_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(100)
+    return notes
+
+@api.post("/notifications/{nid}/read")
+async def mark_read(nid: str, user = Depends(get_current_user)):
+    await db.notifications.update_one({"id": nid, "user_id": user["id"]}, {"$set": {"read": True}})
+    return {"success": True}
+
+@api.post("/notifications/read-all")
+async def mark_all_read(user = Depends(get_current_user)):
+    await db.notifications.update_many({"user_id": user["id"], "read": False}, {"$set": {"read": True}})
+    return {"success": True}
+
+# ============ FAVORITES (WISHLIST) ============
+@api.post("/favorites")
+async def add_favorite(data: FavoriteAdd, user = Depends(get_current_user)):
+    existing = await db.favorites.find_one({"user_id": user["id"], "target_type": data.target_type, "target_id": data.target_id})
+    if existing:
+        await db.favorites.delete_one({"_id": existing["_id"]})
+        return {"favorited": False}
+    await db.favorites.insert_one({
+        "id": str(uuid.uuid4()), "user_id": user["id"],
+        "target_type": data.target_type, "target_id": data.target_id,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    })
+    return {"favorited": True}
+
+@api.get("/favorites")
+async def list_favorites(user = Depends(get_current_user)):
+    favs = await db.favorites.find({"user_id": user["id"]}, {"_id": 0}).to_list(500)
+    # Enrich with target details
+    products_ids = [f["target_id"] for f in favs if f["target_type"] == "product"]
+    recipe_ids = [f["target_id"] for f in favs if f["target_type"] == "recipe"]
+    vendor_ids = [f["target_id"] for f in favs if f["target_type"] == "vendor"]
+    products = await db.products.find({"id": {"$in": products_ids}}, {"_id": 0}).to_list(200) if products_ids else []
+    recipes = await db.recipes.find({"id": {"$in": recipe_ids}}, {"_id": 0}).to_list(200) if recipe_ids else []
+    vendors = await db.vendors.find({"id": {"$in": vendor_ids}}, {"_id": 0}).to_list(200) if vendor_ids else []
+    return {"products": products, "recipes": recipes, "vendors": vendors}
+
+# ============ GLOBAL SEARCH ============
+@api.get("/search")
+async def global_search(q: str):
+    if not q or len(q) < 1:
+        return {"products": [], "vendors": [], "recipes": []}
+    pat = {"$regex": q, "$options": "i"}
+    qq = {"$or": [{"name": pat}, {"name_ar": pat}]}
+    products = await db.products.find(qq, {"_id": 0}).limit(20).to_list(20)
+    vendors = await db.vendors.find(qq, {"_id": 0}).limit(20).to_list(20)
+    recipes = await db.recipes.find(qq, {"_id": 0}).limit(20).to_list(20)
+    return {"products": products, "vendors": vendors, "recipes": recipes}
+
+# ============ ORDER TRACKING ============
+@api.get("/orders/{oid}/track")
+async def track_order(oid: str, user = Depends(get_current_user)):
+    o = await db.orders.find_one({"id": oid}, {"_id": 0})
+    if not o: raise HTTPException(404, "Not found")
+    if o["customer_id"] != user["id"] and user["role"] != "admin":
+        raise HTTPException(403, "Not yours")
+    # Status timeline
+    timeline = [
+        {"step": "new", "label": "Order placed", "done": True, "ts": o["created_at"]},
+        {"step": "assigned", "label": "Assigned to driver", "done": o["status"] in ["assigned", "in_transit", "delivered"], "ts": None},
+        {"step": "in_transit", "label": "On the way", "done": o["status"] in ["in_transit", "delivered"], "ts": o.get("delivery_updated_at")},
+        {"step": "delivered", "label": "Delivered", "done": o["status"] == "delivered", "ts": o.get("delivery_updated_at") if o["status"] == "delivered" else None}
+    ]
+    return {"order": o, "timeline": timeline}
+
 # ============ COMPLIANCE ============
 @api.post("/compliance/submit")
 async def submit_compliance(data: ComplianceSubmission):
@@ -533,25 +786,25 @@ async def seed_data():
          "description_ar": "زيت زيتون بكر، فواكه طازجة، ومنتجات بلدية",
          "logo_url": "https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?w=300",
          "cover_url": "https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?w=1600",
-         "country": "Palestine", "city": "Jenin", "verified": True, "rating": 4.9},
+         "country": "Palestine", "city": "Jenin", "latitude": 32.4612, "longitude": 35.2916, "verified": True, "rating": 4.9},
         {"name": "Whole Grain Bakery", "name_ar": "مخبز الحبة الكاملة", "type": "bakery",
          "description": "Stone-milled whole grain breads with no preservatives",
          "description_ar": "خبز الحبة الكاملة الطبيعي بدون مواد حافظة",
          "logo_url": "https://images.unsplash.com/photo-1586444248902-2f64eddc13df?w=300",
          "cover_url": "https://images.unsplash.com/photo-1586444248902-2f64eddc13df?w=1600",
-         "country": "UAE", "city": "Dubai", "verified": True, "rating": 4.8},
+         "country": "UAE", "city": "Dubai", "latitude": 25.2048, "longitude": 55.2708, "verified": True, "rating": 4.8},
         {"name": "Blue Sea Fish Market", "name_ar": "سوق البحر للأسماك", "type": "supermarket",
          "description": "Fresh wild-caught fish and premium seafood, daily delivery",
          "description_ar": "أسماك بحرية طازجة ومأكولات بحرية ممتازة يومياً",
          "logo_url": "https://images.unsplash.com/photo-1559827260-dc66d52bef19?w=300",
          "cover_url": "https://images.unsplash.com/photo-1535140728325-a4d3707eee94?w=1600",
-         "country": "Saudi Arabia", "city": "Jeddah", "verified": True, "rating": 4.7},
+         "country": "Saudi Arabia", "city": "Jeddah", "latitude": 21.4858, "longitude": 39.1925, "verified": True, "rating": 4.7},
         {"name": "Halal Premium Meats", "name_ar": "اللحوم الفاخرة الحلال", "type": "store",
          "description": "Pasture-raised lamb, beef, and free-range chicken - 100% halal",
          "description_ar": "لحم ضأن، عجل ودجاج بلدي 100% حلال",
          "logo_url": "https://images.unsplash.com/photo-1607623814075-e51df1bdc82f?w=300",
          "cover_url": "https://images.unsplash.com/photo-1607623814075-e51df1bdc82f?w=1600",
-         "country": "Jordan", "city": "Amman", "verified": True, "rating": 4.9}
+         "country": "Jordan", "city": "Amman", "latitude": 31.9454, "longitude": 35.9284, "verified": True, "rating": 4.9}
     ]
     # (name, name_ar, retail, wholesale, cal, protein, carbs, fat, quality, category, image)
     products_seed = [
@@ -672,6 +925,68 @@ async def seed_data():
         doc = {"id": str(uuid.uuid4()), "author_id": admin_id, "author_name": "Tayyib Kitchen", **r,
                "created_at": datetime.now(timezone.utc).isoformat()}
         await db.recipes.insert_one(doc)
+
+    # Seed delivery user
+    d_uid = str(uuid.uuid4())
+    await db.users.insert_one({
+        "id": d_uid, "email": "delivery@tayyib.com", "full_name": "Ali Driver",
+        "role": "delivery", "phone": "+9665555555",
+        "password_hash": hash_password("Delivery@2026"),
+        "created_at": datetime.now(timezone.utc).isoformat()
+    })
+
+    # Seed subscription plans
+    plans_seed = [
+        {"name": "Family Weekly Box", "name_ar": "صندوق العائلة الأسبوعي",
+         "description": "Premium weekly selection of meats, fish, fruits and olive oil for 4 people",
+         "description_ar": "تشكيلة أسبوعية فاخرة من اللحوم والأسماك والفواكه وزيت الزيتون لـ 4 أشخاص",
+         "image_url": "https://images.unsplash.com/photo-1490645935967-10de6ba17061?w=1200",
+         "price_per_week": 89.0, "items_count": 12, "categories": ["meat", "seafood", "fruits", "oils"],
+         "delivery_frequency": "weekly"},
+        {"name": "Bakery Lover Box", "name_ar": "صندوق محبي المخبوزات",
+         "description": "Fresh whole-grain breads and pastries delivered weekly",
+         "description_ar": "خبز الحبة الكاملة والمعجنات الطازجة أسبوعياً",
+         "image_url": "https://images.unsplash.com/photo-1586444248902-2f64eddc13df?w=1200",
+         "price_per_week": 29.0, "items_count": 6, "categories": ["bakery"],
+         "delivery_frequency": "weekly"},
+        {"name": "Halal Protein Box", "name_ar": "صندوق البروتين الحلال",
+         "description": "Pasture-raised lamb, beef, chicken and fresh fish - all halal certified",
+         "description_ar": "لحم ضأن، بقر، دجاج بلدي وأسماك طازجة - حلال 100%",
+         "image_url": "https://images.unsplash.com/photo-1607623814075-e51df1bdc82f?w=1200",
+         "price_per_week": 119.0, "items_count": 8, "categories": ["meat", "seafood"],
+         "delivery_frequency": "weekly"},
+        {"name": "Mediterranean Pantry", "name_ar": "خزانة البحر المتوسط",
+         "description": "Olive oil, honey, dates, nuts - monthly mediterranean essentials",
+         "description_ar": "زيت زيتون، عسل، تمر، مكسرات - أساسيات البحر المتوسط شهرياً",
+         "image_url": "https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?w=1200",
+         "price_per_week": 65.0, "items_count": 10, "categories": ["pantry", "oils"],
+         "delivery_frequency": "monthly"},
+    ]
+    for pl in plans_seed:
+        doc = {"id": str(uuid.uuid4()), **pl, "active": True,
+               "created_at": datetime.now(timezone.utc).isoformat()}
+        await db.subscription_plans.insert_one(doc)
+
+    # Seed community posts
+    posts_seed = [
+        {"title": "From farm to table: my olive oil journey",
+         "body": "Visited Olive Grove Farm in Jenin last week. The traceability is real - I saw the press, met the farmer. Bought 3 bottles and the quality is unmatched. Anyone else tried their oil?",
+         "image_url": "https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?w=1200",
+         "tags": ["olive-oil", "traceability"]},
+        {"title": "Halal meat is finally easy",
+         "body": "Halal Premium Meats delivered our weekly box on time. The lamb was incredibly tender - my kids loved it. The quality grade system on Tayyib makes shopping confident.",
+         "image_url": "https://images.unsplash.com/photo-1607623814075-e51df1bdc82f?w=1200",
+         "tags": ["halal", "subscription"]},
+        {"title": "Weekly sourdough delivery changed my mornings",
+         "body": "I subscribed to the Bakery Lover Box and now I get fresh whole-grain breads every Friday morning. Way better than supermarket bread. Highly recommend!",
+         "image_url": "https://images.unsplash.com/photo-1586444248902-2f64eddc13df?w=1200",
+         "tags": ["bakery", "subscription"]},
+    ]
+    for ps in posts_seed:
+        doc = {"id": str(uuid.uuid4()), "author_id": c_uid, "author_name": "Sara Customer",
+               **ps, "likes": 0, "comment_count": 0,
+               "created_at": datetime.now(timezone.utc).isoformat()}
+        await db.posts.insert_one(doc)
 
     return {"message": "Seeded successfully",
             "admin_email": "admin@tayyib.com", "admin_password": "Admin@2026"}

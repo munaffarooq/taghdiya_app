@@ -74,11 +74,65 @@ export default function Index() {
         </View>
 
         <View style={{ paddingHorizontal: space.lg, gap: 12 }}>
+          <TouchableOpacity testID="search-cta" style={styles.linkCard} onPress={() => router.push('/search')}>
+            <Ionicons name="search" size={22} color={colors.accent} />
+            <View style={{ flex: 1, marginHorizontal: 12 }}>
+              <Text style={styles.linkTitle}>{t('search')}</Text>
+              <Text style={styles.linkSub}>{t('searchPlaceholder')}</Text>
+            </View>
+            <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={20} color={colors.textDim} />
+          </TouchableOpacity>
+
+          <TouchableOpacity testID="favorites-cta" style={styles.linkCard} onPress={() => router.push('/favorites')}>
+            <Ionicons name="heart" size={22} color={colors.danger} />
+            <View style={{ flex: 1, marginHorizontal: 12 }}>
+              <Text style={styles.linkTitle}>{t('favorites')}</Text>
+              <Text style={styles.linkSub}>{t('products')} • {t('recipes')}</Text>
+            </View>
+            <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={20} color={colors.textDim} />
+          </TouchableOpacity>
+
+          <TouchableOpacity testID="notifications-cta" style={styles.linkCard} onPress={() => router.push('/notifications')}>
+            <Ionicons name="notifications" size={22} color={colors.accent} />
+            <View style={{ flex: 1, marginHorizontal: 12 }}>
+              <Text style={styles.linkTitle}>{t('notifications')}</Text>
+              <Text style={styles.linkSub}>{t('orders')} • {t('delivered')}</Text>
+            </View>
+            <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={20} color={colors.textDim} />
+          </TouchableOpacity>
+
           <TouchableOpacity testID="recipes-cta" style={styles.linkCard} onPress={() => router.push('/recipes')}>
             <Ionicons name="book" size={22} color={colors.accent} />
             <View style={{ flex: 1, marginHorizontal: 12 }}>
               <Text style={styles.linkTitle}>{t('recipes')}</Text>
               <Text style={styles.linkSub}>{t('ingredients')} • {t('steps')} • {t('relatedProducts')}</Text>
+            </View>
+            <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={20} color={colors.textDim} />
+          </TouchableOpacity>
+
+          <TouchableOpacity testID="subscriptions-cta" style={styles.linkCard} onPress={() => router.push('/subscriptions')}>
+            <Ionicons name="cube" size={22} color={colors.primary} />
+            <View style={{ flex: 1, marginHorizontal: 12 }}>
+              <Text style={styles.linkTitle}>{t('subscriptions')}</Text>
+              <Text style={styles.linkSub}>{t('weeklyBoxes')}</Text>
+            </View>
+            <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={20} color={colors.textDim} />
+          </TouchableOpacity>
+
+          <TouchableOpacity testID="community-cta" style={styles.linkCard} onPress={() => router.push('/community')}>
+            <Ionicons name="people" size={22} color={colors.accent} />
+            <View style={{ flex: 1, marginHorizontal: 12 }}>
+              <Text style={styles.linkTitle}>{t('community')}</Text>
+              <Text style={styles.linkSub}>{t('stories')} • {t('comments')}</Text>
+            </View>
+            <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={20} color={colors.textDim} />
+          </TouchableOpacity>
+
+          <TouchableOpacity testID="locator-cta" style={styles.linkCard} onPress={() => router.push('/store-locator')}>
+            <Ionicons name="map" size={22} color={colors.primary} />
+            <View style={{ flex: 1, marginHorizontal: 12 }}>
+              <Text style={styles.linkTitle}>{t('storeLocator')}</Text>
+              <Text style={styles.linkSub}>{t('searchCity')}</Text>
             </View>
             <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={20} color={colors.textDim} />
           </TouchableOpacity>
@@ -116,6 +170,17 @@ export default function Index() {
               <View style={{ flex: 1, marginHorizontal: 12 }}>
                 <Text style={styles.linkTitle}>{t('vendorDashboard')}</Text>
                 <Text style={styles.linkSub}>{t('myStore')} • {t('products')}</Text>
+              </View>
+              <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={20} color={colors.accent} />
+            </TouchableOpacity>
+          )}
+
+          {user?.role === 'delivery' && (
+            <TouchableOpacity testID="delivery-cta" style={[styles.linkCard, { borderColor: colors.accent, borderWidth: 1 }]} onPress={() => router.push('/delivery-dashboard')}>
+              <Ionicons name="bicycle" size={22} color={colors.accent} />
+              <View style={{ flex: 1, marginHorizontal: 12 }}>
+                <Text style={styles.linkTitle}>{t('deliveryDashboard')}</Text>
+                <Text style={styles.linkSub}>{t('availableOrders')} • {t('myDeliveries')}</Text>
               </View>
               <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={20} color={colors.accent} />
             </TouchableOpacity>
