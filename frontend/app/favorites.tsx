@@ -6,19 +6,21 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useI18n } from '../src/i18n';
 import { useAuth } from '../src/auth';
+import { useAuthGuard } from '../src/useAuthGuard';
 import { colors, radius, space } from '../src/theme';
 
 export default function Favorites() {
   const router = useRouter();
   const { t, lang, isRTL } = useI18n();
   const { user, api } = useAuth();
+  const guard = useAuthGuard();
   const [data, setData] = useState<any>({ products: [], vendors: [], recipes: [] });
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!user) { router.replace('/auth/login'); return; }
+    if (!guard.ready || !user) return;
     api('/favorites').then(setData).catch(() => {}).finally(() => setLoading(false));
-  }, [user]);
+  }, [guard.ready, user]);
 
   const total = (data.products?.length || 0) + (data.vendors?.length || 0) + (data.recipes?.length || 0);
   if (!user) return null;

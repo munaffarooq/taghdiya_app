@@ -5,6 +5,7 @@ import { useRouter } from 'expo-router';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useI18n } from '../../src/i18n';
 import { useAuth } from '../../src/auth';
+import { useAuthGuard } from '../../src/useAuthGuard';
 import { colors, radius, space } from '../../src/theme';
 
 const API = process.env.EXPO_PUBLIC_BACKEND_URL;
@@ -13,14 +14,15 @@ export default function DeliveryEarnings() {
   const router = useRouter();
   const { t, lang, isRTL } = useI18n();
   const { user, token } = useAuth();
+  const guard = useAuthGuard({ roles: ['delivery', 'admin'] });
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!token) { router.replace('/auth/login'); return; }
+    if (!guard.ready || !token) return;
     fetch(`${API}/api/delivery/earnings`, { headers: { Authorization: `Bearer ${token}` } })
       .then(r => r.json()).then(setData).catch(() => {}).finally(() => setLoading(false));
-  }, [token]);
+  }, [guard.ready, token]);
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>

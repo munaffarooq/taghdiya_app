@@ -5,6 +5,7 @@ import { useRouter } from 'expo-router';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useI18n } from '../../src/i18n';
 import { useAuth } from '../../src/auth';
+import { useAuthGuard } from '../../src/useAuthGuard';
 import { colors, radius, space } from '../../src/theme';
 
 const API = process.env.EXPO_PUBLIC_BACKEND_URL;
@@ -13,6 +14,7 @@ export default function VendorAds() {
   const router = useRouter();
   const { t, lang, isRTL } = useI18n();
   const { user, token } = useAuth();
+  const guard = useAuthGuard({ roles: ['vendor', 'admin'] });
   const [ads, setAds] = useState<any[]>([]);
   const [vendors, setVendors] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -24,7 +26,7 @@ export default function VendorAds() {
   });
 
   const load = async () => {
-    if (!token) { router.replace('/auth/login'); return; }
+    if (!token) return;
     setLoading(true);
     try {
       const r1 = await fetch(`${API}/api/my/vendors`, { headers: { Authorization: `Bearer ${token}` } });
@@ -37,7 +39,7 @@ export default function VendorAds() {
     setLoading(false);
   };
 
-  useEffect(() => { load(); }, [token]);
+  useEffect(() => { if (guard.ready && token) load(); }, [guard.ready, token]);
 
   const create = async () => {
     if (!form.title || !form.image_url || !form.vendor_id) {

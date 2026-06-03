@@ -24,21 +24,22 @@ import { useRouter } from 'expo-router';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useI18n } from '../../src/i18n';
 import { useAuth } from '../../src/auth';
+import { useAuthGuard } from '../../src/useAuthGuard';
 import { colors, radius, space } from '../../src/theme';
 
 export default function AdminBanking() {
   const router = useRouter();
   const { lang, isRTL } = useI18n();
   const { user, api } = useAuth();
+  const guard = useAuthGuard({ roles: ['admin'] });
   const [s, setS] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (!user) { router.replace('/auth/login'); return; }
-    if (user.role !== 'admin') { router.replace('/'); return; }
+    if (!guard.ready || !user || user.role !== 'admin') return;
     api('/admin/banking').then(setS).catch(() => {}).finally(() => setLoading(false));
-  }, [user]);
+  }, [guard.ready, user]);
 
   const save = async () => {
     setSaving(true);

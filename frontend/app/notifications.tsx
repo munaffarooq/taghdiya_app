@@ -6,12 +6,14 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useI18n } from '../src/i18n';
 import { useAuth } from '../src/auth';
+import { useAuthGuard } from '../src/useAuthGuard';
 import { colors, radius, space } from '../src/theme';
 
 export default function Notifications() {
   const router = useRouter();
   const { t, isRTL } = useI18n();
   const { user, api } = useAuth();
+  const guard = useAuthGuard();
   const [list, setList] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -22,9 +24,9 @@ export default function Notifications() {
   };
 
   useEffect(() => {
-    if (!user) { router.replace('/auth/login'); return; }
+    if (!guard.ready || !user) return;
     load();
-  }, [user]);
+  }, [guard.ready, user]);
 
   const open = async (n: any) => {
     if (!n.read) { try { await api(`/notifications/${n.id}/read`, { method: 'POST' }); } catch {} }

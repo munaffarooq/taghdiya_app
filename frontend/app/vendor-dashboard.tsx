@@ -6,6 +6,7 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useI18n } from '../src/i18n';
 import { useAuth } from '../src/auth';
+import { useAuthGuard } from '../src/useAuthGuard';
 import { colors, radius, space } from '../src/theme';
 
 type Mode = 'overview' | 'create-store' | 'add-product';
@@ -13,8 +14,9 @@ const VTYPES = ['store', 'bakery', 'supermarket', 'farm'];
 
 export default function VendorDashboard() {
   const router = useRouter();
-  const { t, isRTL } = useI18n();
+  const { t, isRTL, lang } = useI18n();
   const { user, api } = useAuth();
+  const guard = useAuthGuard({ roles: ['vendor', 'admin'] });
   const [mode, setMode] = useState<Mode>('overview');
   const [loading, setLoading] = useState(true);
   const [myVendor, setMyVendor] = useState<any>(null);
@@ -27,10 +29,10 @@ export default function VendorDashboard() {
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    if (!user) { router.replace('/auth/login'); return; }
-    if (user.role !== 'vendor' && user.role !== 'admin') { router.replace('/'); return; }
+    if (!guard.ready || !user) return;
+    if (user.role !== 'vendor' && user.role !== 'admin') return;
     load();
-  }, [user]);
+  }, [guard.ready, user]);
 
   const load = async () => {
     setLoading(true);

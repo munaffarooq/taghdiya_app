@@ -5,17 +5,19 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useI18n } from '../src/i18n';
 import { useAuth } from '../src/auth';
+import { useAuthGuard } from '../src/useAuthGuard';
 import { colors, radius, space } from '../src/theme';
 
 export default function Profile() {
   const router = useRouter();
   const { t, isRTL } = useI18n();
   const { user, logout, api } = useAuth();
+  const guard = useAuthGuard();
   const [orders, setOrders] = useState<any[]>([]);
 
-  useEffect(() => { if (user) api('/my/orders').then(setOrders).catch(() => {}); }, [user]);
+  useEffect(() => { if (guard.ready && user) api('/my/orders').then(setOrders).catch(() => {}); }, [guard.ready, user]);
 
-  if (!user) { router.replace('/auth/login'); return null; }
+  if (!user) return null;
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>

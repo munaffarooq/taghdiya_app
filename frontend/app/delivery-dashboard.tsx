@@ -6,21 +6,23 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useI18n } from '../src/i18n';
 import { useAuth } from '../src/auth';
+import { useAuthGuard } from '../src/useAuthGuard';
 import { colors, radius, space } from '../src/theme';
 
 export default function DeliveryDashboard() {
   const router = useRouter();
   const { t, isRTL } = useI18n();
   const { user, api } = useAuth();
+  const guard = useAuthGuard({ roles: ['delivery', 'admin'] });
   const [tab, setTab] = useState<'available' | 'mine'>('available');
   const [data, setData] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!user) { router.replace('/auth/login'); return; }
-    if (user.role !== 'delivery' && user.role !== 'admin') { router.replace('/'); return; }
+    if (!guard.ready || !user) return;
+    if (user.role !== 'delivery' && user.role !== 'admin') return;
     load();
-  }, [user, tab]);
+  }, [guard.ready, user, tab]);
 
   const load = async () => {
     setLoading(true);

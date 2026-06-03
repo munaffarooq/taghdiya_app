@@ -5,6 +5,7 @@ import { useRouter } from 'expo-router';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useI18n } from '../src/i18n';
 import { useAuth } from '../src/auth';
+import { useAuthGuard } from '../src/useAuthGuard';
 import { colors, radius, space } from '../src/theme';
 import AppHeader from '../components/AppHeader';
 
@@ -14,6 +15,7 @@ export default function Admin() {
   const router = useRouter();
   const { t, lang, isRTL } = useI18n();
   const { user, api } = useAuth();
+  const guard = useAuthGuard({ roles: ['admin'] });
   const [stats, setStats] = useState<any>(null);
   const [tab, setTab] = useState<Tab>('overview');
   const [data, setData] = useState<any[]>([]);
@@ -24,10 +26,9 @@ export default function Admin() {
   const [showForm, setShowForm] = useState(false);
 
   useEffect(() => {
-    if (!user) { router.replace('/auth/login'); return; }
-    if (user.role !== 'admin') { router.replace('/'); return; }
+    if (!guard.ready || !user || user.role !== 'admin') return;
     api('/admin/stats').then(setStats).catch(() => {});
-  }, [user]);
+  }, [guard.ready, user]);
 
   const reload = async () => {
     if (!user || user.role !== 'admin') return;

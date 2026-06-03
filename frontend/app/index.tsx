@@ -50,6 +50,36 @@ export default function Index() {
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
       <AppHeader />
       <ScrollView contentContainerStyle={{ paddingBottom: 0 }} showsVerticalScrollIndicator={false}>
+        {/* ========== PINNED TOP ACCESS (after header) ========== */}
+        <View style={styles.topPinned}>
+          <View style={[styles.topPinnedGrid, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+            <TouchableOpacity testID="top-vendor-plans" style={styles.topPin} onPress={() => router.push('/vendor-plans')}>
+              <View style={[styles.topPinIcon, { backgroundColor: colors.primary + '22', borderColor: colors.primary }]}>
+                <MaterialCommunityIcons name="storefront-plus" size={20} color={colors.primary} />
+              </View>
+              <Text style={styles.topPinLabel} numberOfLines={2}>{t('vendorPlans')}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity testID="top-regulatory" style={styles.topPin} onPress={() => router.push('/compliance')}>
+              <View style={[styles.topPinIcon, { backgroundColor: colors.accent + '22', borderColor: colors.accent }]}>
+                <MaterialCommunityIcons name="shield-star" size={20} color={colors.accent} />
+              </View>
+              <Text style={styles.topPinLabel} numberOfLines={2}>{lang === 'ar' ? 'للهيئات الرسمية' : 'Regulatory Authorities'}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity testID="top-admin-dash" style={styles.topPin} onPress={() => router.push('/admin')}>
+              <View style={[styles.topPinIcon, { backgroundColor: '#7BBED822', borderColor: '#7BBED8' }]}>
+                <MaterialCommunityIcons name="view-dashboard" size={20} color="#7BBED8" />
+              </View>
+              <Text style={styles.topPinLabel} numberOfLines={2}>{t('adminDashboard')}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity testID="top-platform-admin" style={styles.topPin} onPress={() => router.push(user ? '/profile' : '/auth/login')}>
+              <View style={[styles.topPinIcon, { backgroundColor: '#D87BC722', borderColor: '#D87BC7' }]}>
+                <MaterialCommunityIcons name="account-cog" size={20} color="#D87BC7" />
+              </View>
+              <Text style={styles.topPinLabel} numberOfLines={2}>{lang === 'ar' ? 'مدير المنصة' : 'Platform Admin'}</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
         {/* ========== HERO ========== */}
         <ImageBackground
           source={{ uri: 'https://images.unsplash.com/photo-1606787366850-de6330128bfc?w=1600' }}
@@ -383,4 +413,10 @@ const styles = StyleSheet.create({
   dashIcon: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   dashTitle: { color: colors.text, fontSize: 14, fontWeight: '700' },
   dashSub: { color: colors.textDim, fontSize: 11, marginTop: 2 },
+
+  topPinned: { paddingHorizontal: space.lg, paddingTop: space.md, paddingBottom: 4 },
+  topPinnedGrid: { justifyContent: 'space-between', gap: 8 },
+  topPin: { flex: 1, backgroundColor: colors.card, paddingVertical: 12, paddingHorizontal: 8, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, alignItems: 'center', gap: 6, minHeight: 86 },
+  topPinIcon: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
+  topPinLabel: { color: colors.text, fontSize: 11, fontWeight: '800', textAlign: 'center', lineHeight: 13 },
 });

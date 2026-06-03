@@ -5,19 +5,21 @@ import { useRouter } from 'expo-router';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useI18n } from '../../src/i18n';
 import { useAuth } from '../../src/auth';
+import { useAuthGuard } from '../../src/useAuthGuard';
 import { colors, radius, space } from '../../src/theme';
 
 export default function VendorAnalytics() {
   const router = useRouter();
   const { t, lang, isRTL } = useI18n();
   const { api, user } = useAuth();
+  const guard = useAuthGuard({ roles: ['vendor', 'admin'] });
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!user) { router.replace('/auth/login'); return; }
+    if (!guard.ready || !user) return;
     api('/vendor/analytics').then(setData).catch(() => {}).finally(() => setLoading(false));
-  }, [user]);
+  }, [guard.ready, user]);
 
   if (loading) return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg, justifyContent: 'center' }}>
