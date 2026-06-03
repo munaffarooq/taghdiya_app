@@ -1455,7 +1455,8 @@ async def admin_delete_vendor(vid: str, user = Depends(admin_only)):
 async def delete_review(rid: str, user = Depends(get_current_user)):
     r = await db.reviews.find_one({"id": rid})
     if not r: raise HTTPException(404, "Review not found")
-    if r.get("user_id") != user["id"] and user["role"] != "admin":
+    owner_id = r.get("author_id") or r.get("user_id")
+    if owner_id != user["id"] and user["role"] != "admin":
         raise HTTPException(403, "Forbidden")
     await db.reviews.delete_one({"id": rid})
     return {"success": True}
@@ -1464,7 +1465,8 @@ async def delete_review(rid: str, user = Depends(get_current_user)):
 async def update_review(rid: str, data: dict, user = Depends(get_current_user)):
     r = await db.reviews.find_one({"id": rid})
     if not r: raise HTTPException(404, "Review not found")
-    if r.get("user_id") != user["id"] and user["role"] != "admin":
+    owner_id = r.get("author_id") or r.get("user_id")
+    if owner_id != user["id"] and user["role"] != "admin":
         raise HTTPException(403, "Forbidden")
     allowed = {k: v for k, v in data.items() if k in ["rating", "comment"]}
     if not allowed: raise HTTPException(400, "No valid fields")
