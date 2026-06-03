@@ -274,43 +274,7 @@ export default function Index() {
           </View>
         </TouchableOpacity>
 
-        {/* ========== ROLE-SPECIFIC DASHBOARDS ========== */}
-        {user?.role === 'vendor' && (
-          <TouchableOpacity testID="vendor-dash-cta" style={styles.dashCard} onPress={() => router.push('/vendor-dashboard')}>
-            <View style={[styles.dashIcon, { backgroundColor: colors.accent + '22' }]}>
-              <Ionicons name="storefront" size={20} color={colors.accent} />
-            </View>
-            <View style={{ flex: 1, marginHorizontal: 12 }}>
-              <Text style={[styles.dashTitle, isRTL && { textAlign: 'right' }]}>{t('vendorDashboard')}</Text>
-              <Text style={[styles.dashSub, isRTL && { textAlign: 'right' }]}>{t('myStore')} • {t('products')} • {t('myAds')}</Text>
-            </View>
-            <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={20} color={colors.textDim} />
-          </TouchableOpacity>
-        )}
-        {user?.role === 'delivery' && (
-          <TouchableOpacity testID="delivery-cta" style={styles.dashCard} onPress={() => router.push('/delivery-dashboard')}>
-            <View style={[styles.dashIcon, { backgroundColor: '#7BBED822' }]}>
-              <Ionicons name="bicycle" size={20} color="#7BBED8" />
-            </View>
-            <View style={{ flex: 1, marginHorizontal: 12 }}>
-              <Text style={[styles.dashTitle, isRTL && { textAlign: 'right' }]}>{t('deliveryDashboard')}</Text>
-              <Text style={[styles.dashSub, isRTL && { textAlign: 'right' }]}>{t('availableOrders')} • {t('earnings')}</Text>
-            </View>
-            <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={20} color={colors.textDim} />
-          </TouchableOpacity>
-        )}
-        {user?.role === 'admin' && (
-          <TouchableOpacity testID="admin-cta" style={styles.dashCard} onPress={() => router.push('/admin')}>
-            <View style={[styles.dashIcon, { backgroundColor: colors.primary + '22' }]}>
-              <Ionicons name="shield" size={20} color={colors.primary} />
-            </View>
-            <View style={{ flex: 1, marginHorizontal: 12 }}>
-              <Text style={[styles.dashTitle, isRTL && { textAlign: 'right' }]}>{t('adminDashboard')}</Text>
-              <Text style={[styles.dashSub, isRTL && { textAlign: 'right' }]}>{t('users')} • {t('orders')} • {t('submissions')}</Text>
-            </View>
-            <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={20} color={colors.textDim} />
-          </TouchableOpacity>
-        )}
+        {/* ========== ROLE-SPECIFIC DASHBOARDS (removed - now at top pinned section) ========== */}
 
         {/* ========== PROFILE/AUTH ========== */}
         <TouchableOpacity testID="profile-cta" style={styles.dashCard} onPress={() => router.push(user ? '/profile' : '/auth/login')}>

@@ -43,6 +43,21 @@ export default function DeliveryDashboard() {
     catch (e: any) { Alert.alert('Error', e.message); }
   };
 
+  const cancelOrder = async (oid: string) => {
+    const reason = t('cancelReason') || 'Cancelled by delivery partner';
+    Alert.alert(
+      t('cancelOrder') || 'Cancel Order',
+      isRTL ? 'هل أنت متأكد من إلغاء هذا الطلب؟' : 'Are you sure you want to cancel this order?',
+      [
+        { text: isRTL ? 'تراجع' : 'No', style: 'cancel' },
+        { text: isRTL ? 'نعم، إلغاء' : 'Yes, Cancel', style: 'destructive', onPress: async () => {
+          try { await api(`/orders/${oid}/cancel`, { method: 'POST', body: { reason } }); load(); }
+          catch (e: any) { Alert.alert('Error', e.message); }
+        }}
+      ]
+    );
+  };
+
   if (!user) return null;
 
   return (
@@ -86,8 +101,8 @@ export default function DeliveryDashboard() {
                   <Text style={styles.btnTxt}>{t('claim')}</Text>
                 </TouchableOpacity>
               )}
-              {tab === 'mine' && o.status !== 'delivered' && (
-                <View style={[{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 8, marginTop: 10 }]}>
+              {tab === 'mine' && o.status !== 'delivered' && o.status !== 'cancelled' && (
+                <View style={[{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 8, marginTop: 10, flexWrap: 'wrap' }]}>
                   {o.status !== 'in_transit' && (
                     <TouchableOpacity testID={`pickup-${o.id}`} style={[styles.btnSmall, { backgroundColor: colors.accent, flex: 1 }]} onPress={() => update(o.id, 'picked_up')}>
                       <Text style={[styles.btnSmallTxt, { color: colors.bg }]}>{t('markPickedUp')}</Text>
@@ -95,6 +110,9 @@ export default function DeliveryDashboard() {
                   )}
                   <TouchableOpacity testID={`deliver-${o.id}`} style={[styles.btnSmall, { backgroundColor: colors.primary, flex: 1 }]} onPress={() => update(o.id, 'delivered')}>
                     <Text style={styles.btnSmallTxt}>{t('markDelivered')}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity testID={`cancel-${o.id}`} style={[styles.btnSmall, { backgroundColor: '#D87B7B', flex: 1 }]} onPress={() => cancelOrder(o.id)}>
+                    <Text style={[styles.btnSmallTxt, { color: '#fff' }]}>{isRTL ? 'إلغاء الطلب' : 'Cancel Order'}</Text>
                   </TouchableOpacity>
                 </View>
               )}

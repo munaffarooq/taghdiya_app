@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput, Alert, Linking, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
+import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useI18n } from '../src/i18n';
 import { useAuth } from '../src/auth';
 import { useCart } from '../src/cart';
@@ -72,14 +72,25 @@ export default function Cart() {
             <Text style={styles.section}>{t('paymentMethod')}</Text>
             <View style={[styles.payRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
               <TouchableOpacity testID="pay-cod" style={[styles.payBtn, pay === 'cod' && styles.payActive]} onPress={() => setPay('cod')}>
-                <Ionicons name="cash" size={20} color={pay === 'cod' ? colors.primaryText : colors.text} />
+                <Ionicons name="cash" size={22} color={pay === 'cod' ? colors.primaryText : colors.text} />
                 <Text style={[styles.payTxt, pay === 'cod' && { color: colors.primaryText }]}>{t('cashOnDelivery')}</Text>
+                <Text style={[styles.paySub, pay === 'cod' && { color: colors.primaryText }]}>{isRTL ? 'ادفع عند الاستلام' : 'Pay on delivery'}</Text>
               </TouchableOpacity>
               <TouchableOpacity testID="pay-online" style={[styles.payBtn, pay === 'online' && styles.payActive]} onPress={() => setPay('online')}>
-                <Ionicons name="card" size={20} color={pay === 'online' ? colors.primaryText : colors.text} />
-                <Text style={[styles.payTxt, pay === 'online' && { color: colors.primaryText }]}>{t('payOnline')}</Text>
+                <View style={[{ flexDirection: 'row', alignItems: 'center', gap: 4 }]}>
+                  <Ionicons name="card" size={22} color={pay === 'online' ? colors.primaryText : colors.text} />
+                  <MaterialCommunityIcons name="credit-card-multiple" size={16} color={pay === 'online' ? colors.primaryText : colors.accent} />
+                </View>
+                <Text style={[styles.payTxt, pay === 'online' && { color: colors.primaryText }]}>{isRTL ? 'بطاقة ائتمان' : 'Credit Card'}</Text>
+                <Text style={[styles.paySub, pay === 'online' && { color: colors.primaryText }]}>{isRTL ? 'فيزا/ماستركارد - آمن' : 'Visa/Mastercard — Secure'}</Text>
               </TouchableOpacity>
             </View>
+            {pay === 'online' && (
+              <View style={styles.stripeNote} testID="stripe-info">
+                <Ionicons name="lock-closed" size={12} color={colors.primary} />
+                <Text style={styles.stripeNoteTxt}>{isRTL ? 'دفع مشفّر عبر Stripe — يقبل جميع البطاقات' : 'Encrypted payment via Stripe — all cards accepted'}</Text>
+              </View>
+            )}
 
             <Text style={styles.section}>{t('deliveryAddress')}</Text>
             <TextInput testID="addr-input" value={address} onChangeText={setAddress} style={styles.input} placeholder={t('deliveryAddress')} placeholderTextColor={colors.textMuted} multiline />
@@ -114,9 +125,12 @@ const styles = StyleSheet.create({
   iMeta: { color: colors.textDim, fontSize: 12, marginTop: 2 },
   section: { color: colors.text, fontSize: 15, fontWeight: '700', marginTop: space.lg, marginBottom: space.sm },
   payRow: { gap: 10 },
-  payBtn: { flex: 1, backgroundColor: colors.card, padding: 14, borderRadius: radius.md, alignItems: 'center', gap: 6 },
-  payActive: { backgroundColor: colors.primary },
-  payTxt: { color: colors.text, fontWeight: '700', fontSize: 12 },
+  payBtn: { flex: 1, backgroundColor: colors.card, padding: 14, borderRadius: radius.md, alignItems: 'center', gap: 6, borderWidth: 1, borderColor: colors.border, minHeight: 90 },
+  payActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  payTxt: { color: colors.text, fontWeight: '800', fontSize: 13 },
+  paySub: { color: colors.textDim, fontWeight: '600', fontSize: 10, textAlign: 'center' },
+  stripeNote: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: colors.primary + '15', borderRadius: radius.md, padding: 10, marginTop: 8, borderWidth: 1, borderColor: colors.primary + '44' },
+  stripeNoteTxt: { color: colors.primary, fontSize: 11, fontWeight: '700', flex: 1 },
   input: { backgroundColor: colors.card, color: colors.text, padding: 14, borderRadius: radius.md, marginBottom: 8, fontSize: 14, minHeight: 48 },
   totalRow: { justifyContent: 'space-between', alignItems: 'center', backgroundColor: colors.cardHi, padding: space.md, borderRadius: radius.md, marginTop: space.md },
   totalLbl: { color: colors.text, fontWeight: '700', fontSize: 16 },

@@ -1492,13 +1492,17 @@ async def delete_order(oid: str, user = Depends(admin_only)):
 async def cancel_order(oid: str, data: dict = None, user = Depends(get_current_user)):
     order = await db.orders.find_one({"id": oid})
     if not order: raise HTTPException(404, "Order not found")
-    # Allow: customer (own order if pending/accepted), vendor, admin
+    # Allow: customer (own order if pending/accepted), vendor, admin, delivery (if assigned to it)
     is_owner = order.get("customer_id") == user["id"] or order.get("user_id") == user["id"]
-    if not is_owner and user["role"] not in ["admin", "vendor"]:
+    is_assigned_driver = user["role"] == "delivery" and order.get("delivery_assignee") == user["id"]
+    if not is_owner and not is_assigned_driver and user["role"] not in ["admin", "vendor"]:
         raise HTTPException(403, "Forbidden")
-    # Block cancel after dispatched (unless admin)
-    if user["role"] != "admin" and order.get("status") in ["dispatched", "in_transit", "delivered"]:
+    # Block cancel after dispatched (unless admin or assigned driver)
+    if user["role"] != "admin" and not is_assigned_driver and order.get("status") in ["dispatched", "in_transit", "delivered"]:
         raise HTTPException(400, f"Cannot cancel order in status: {order.get('status')}")
+    # Block cancel after delivered for everyone except admin
+    if user["role"] != "admin" and order.get("status") == "delivered":
+        raise HTTPException(400, "Cannot cancel delivered order")
     reason = (data or {}).get("reason", "Cancelled by user") if data else "Cancelled"
     await db.orders.update_one({"id": oid}, {"$set": {
         "status": "cancelled",
