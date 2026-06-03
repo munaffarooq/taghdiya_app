@@ -211,6 +211,42 @@ class BankingSettings(BaseModel):
     payfort_merchant_id: str = ""
     hyperpay_entity_id: str = ""
 
+class PlatformContact(BaseModel):
+    # Visible to users in header/footer of app
+    phone: str = ""
+    whatsapp: str = ""
+    email: str = ""
+    address: str = ""
+    facebook: str = ""
+    instagram: str = ""
+    twitter: str = ""
+    support_hours: str = "24/7"
+
+class UserUpdate(BaseModel):
+    full_name: Optional[str] = None
+    phone: Optional[str] = None
+    role: Optional[Literal["admin", "vendor", "customer", "delivery"]] = None
+    active: Optional[bool] = None
+    password: Optional[str] = None
+
+class VendorUpdate(BaseModel):
+    name: Optional[str] = None
+    name_ar: Optional[str] = None
+    description: Optional[str] = None
+    description_ar: Optional[str] = None
+    type: Optional[str] = None
+    city: Optional[str] = None
+    country: Optional[str] = None
+    logo_url: Optional[str] = None
+    cover_url: Optional[str] = None
+    phone: Optional[str] = None
+    verified: Optional[bool] = None
+
+class OrderStatusUpdate(BaseModel):
+    status: str
+    note: str = ""
+
+
 
 class ReviewCreate(BaseModel):
     target_type: Literal["product", "vendor"]
@@ -1356,6 +1392,159 @@ async def update_banking_settings(data: BankingSettings, user = Depends(admin_on
     )
     return {"success": True}
 
+# ============ PLATFORM CONTACT INFO (Public - phone/whatsapp/email/socials) ============
+@api.get("/platform/contact")
+async def get_platform_contact():
+    doc = await db.platform_settings.find_one({"key": "contact"}, {"_id": 0})
+    return doc.get("value", PlatformContact().dict()) if doc else PlatformContact().dict()
+
+@api.put("/admin/platform/contact")
+async def update_platform_contact(data: PlatformContact, user = Depends(admin_only)):
+    await db.platform_settings.update_one(
+        {"key": "contact"},
+        {"$set": {"key": "contact", "value": data.dict(),
+                  "updated_at": datetime.now(timezone.utc).isoformat()}},
+        upsert=True
+    )
+    return data.dict()
+
+# ============ FULL CRUD: USERS (admin) ============
+@api.get("/admin/users/{uid}")
+async def get_user(uid: str, user = Depends(admin_only)):
+    u = await db.users.find_one({"id": uid}, {"_id": 0, "password_hash": 0})
+    if not u: raise HTTPException(404, "User not found")
+    return u
+
+@api.put("/admin/users/{uid}")
+async def update_user(uid: str, data: UserUpdate, user = Depends(admin_only)):
+    update: dict = {k: v for k, v in data.dict().items() if v is not None}
+    if "password" in update:
+        update["password_hash"] = hash_password(update.pop("password"))
+    if not update: raise HTTPException(400, "No fields to update")
+    update["updated_at"] = datetime.now(timezone.utc).isoformat()
+    res = await db.users.update_one({"id": uid}, {"$set": update})
+    if res.matched_count == 0: raise HTTPException(404, "User not found")
+    return {"success": True}
+
+@api.delete("/admin/users/{uid}")
+async def delete_user(uid: str, user = Depends(admin_only)):
+    if uid == user["id"]: raise HTTPException(400, "Cannot delete yourself")
+    res = await db.users.delete_one({"id": uid})
+    if res.deleted_count == 0: raise HTTPException(404, "User not found")
+    return {"success": True}
+
+# ============ FULL CRUD: VENDORS (admin) ============
+@api.put("/admin/vendors/{vid}")
+async def admin_update_vendor(vid: str, data: VendorUpdate, user = Depends(admin_only)):
+    update: dict = {k: v for k, v in data.dict().items() if v is not None}
+    if not update: raise HTTPException(400, "No fields to update")
+    update["updated_at"] = datetime.now(timezone.utc).isoformat()
+    res = await db.vendors.update_one({"id": vid}, {"$set": update})
+    if res.matched_count == 0: raise HTTPException(404, "Vendor not found")
+    return {"success": True}
+
+@api.delete("/admin/vendors/{vid}")
+async def admin_delete_vendor(vid: str, user = Depends(admin_only)):
+    await db.vendors.delete_one({"id": vid})
+    # cascade delete: products
+    await db.products.delete_many({"vendor_id": vid})
+    return {"success": True}
+
+# ============ FULL CRUD: REVIEWS ============
+@api.delete("/reviews/{rid}")
+async def delete_review(rid: str, user = Depends(get_current_user)):
+    r = await db.reviews.find_one({"id": rid})
+    if not r: raise HTTPException(404, "Review not found")
+    if r.get("user_id") != user["id"] and user["role"] != "admin":
+        raise HTTPException(403, "Forbidden")
+    await db.reviews.delete_one({"id": rid})
+    return {"success": True}
+
+@api.put("/reviews/{rid}")
+async def update_review(rid: str, data: dict, user = Depends(get_current_user)):
+    r = await db.reviews.find_one({"id": rid})
+    if not r: raise HTTPException(404, "Review not found")
+    if r.get("user_id") != user["id"] and user["role"] != "admin":
+        raise HTTPException(403, "Forbidden")
+    allowed = {k: v for k, v in data.items() if k in ["rating", "comment"]}
+    if not allowed: raise HTTPException(400, "No valid fields")
+    allowed["updated_at"] = datetime.now(timezone.utc).isoformat()
+    await db.reviews.update_one({"id": rid}, {"$set": allowed})
+    return {"success": True}
+
+# ============ FULL CRUD: ORDERS + CANCEL ============
+@api.put("/admin/orders/{oid}/status")
+async def admin_update_order(oid: str, data: OrderStatusUpdate, user = Depends(admin_only)):
+    update = {"status": data.status, "updated_at": datetime.now(timezone.utc).isoformat()}
+    if data.note: update["admin_note"] = data.note
+    res = await db.orders.update_one({"id": oid}, {"$set": update})
+    if res.matched_count == 0: raise HTTPException(404, "Order not found")
+    return {"success": True}
+
+@api.delete("/admin/orders/{oid}")
+async def delete_order(oid: str, user = Depends(admin_only)):
+    await db.orders.delete_one({"id": oid})
+    return {"success": True}
+
+@api.post("/orders/{oid}/cancel")
+async def cancel_order(oid: str, data: dict = None, user = Depends(get_current_user)):
+    order = await db.orders.find_one({"id": oid})
+    if not order: raise HTTPException(404, "Order not found")
+    # Allow: customer (own order if pending/accepted), vendor, admin
+    is_owner = order.get("customer_id") == user["id"] or order.get("user_id") == user["id"]
+    if not is_owner and user["role"] not in ["admin", "vendor"]:
+        raise HTTPException(403, "Forbidden")
+    # Block cancel after dispatched (unless admin)
+    if user["role"] != "admin" and order.get("status") in ["dispatched", "in_transit", "delivered"]:
+        raise HTTPException(400, f"Cannot cancel order in status: {order.get('status')}")
+    reason = (data or {}).get("reason", "Cancelled by user") if data else "Cancelled"
+    await db.orders.update_one({"id": oid}, {"$set": {
+        "status": "cancelled",
+        "cancelled_at": datetime.now(timezone.utc).isoformat(),
+        "cancel_reason": reason,
+        "cancelled_by_role": user["role"],
+    }})
+    # notify customer
+    customer_id = order.get("customer_id") or order.get("user_id")
+    if customer_id and customer_id != user["id"]:
+        await db.notifications.insert_one({
+            "id": str(uuid.uuid4()), "user_id": customer_id,
+            "title": "Order Cancelled", "body": reason,
+            "type": "order", "read": False,
+            "created_at": datetime.now(timezone.utc).isoformat()
+        })
+    return {"success": True, "status": "cancelled"}
+
+# ============ FULL CRUD: ADS ============
+@api.put("/ads/{aid}")
+async def update_ad(aid: str, data: dict, user = Depends(get_current_user)):
+    ad = await db.sponsored_ads.find_one({"id": aid})
+    if not ad: raise HTTPException(404, "Not found")
+    vendor = await db.vendors.find_one({"id": ad["vendor_id"]})
+    if vendor and vendor["owner_id"] != user["id"] and user["role"] != "admin":
+        raise HTTPException(403, "Forbidden")
+    allowed = {k: v for k, v in data.items() if k in ["title", "title_ar", "image_url", "budget", "status", "placement"]}
+    if not allowed: raise HTTPException(400, "No valid fields")
+    allowed["updated_at"] = datetime.now(timezone.utc).isoformat()
+    await db.sponsored_ads.update_one({"id": aid}, {"$set": allowed})
+    return {"success": True}
+
+@api.delete("/ads/{aid}")
+async def delete_ad(aid: str, user = Depends(get_current_user)):
+    ad = await db.sponsored_ads.find_one({"id": aid})
+    if not ad: raise HTTPException(404, "Not found")
+    vendor = await db.vendors.find_one({"id": ad["vendor_id"]})
+    if vendor and vendor["owner_id"] != user["id"] and user["role"] != "admin":
+        raise HTTPException(403, "Forbidden")
+    await db.sponsored_ads.delete_one({"id": aid})
+    return {"success": True}
+
+# ============ FULL CRUD: PARTNERS ============
+@api.delete("/delivery/partners/{pid}")
+async def delete_partner(pid: str, user = Depends(admin_only)):
+    await db.delivery_partners.delete_one({"id": pid})
+    return {"success": True}
+
 # ============ ADMIN ============
 @api.get("/admin/stats")
 async def admin_stats(user = Depends(admin_only)):
@@ -1690,6 +1879,22 @@ async def seed_data():
             "driver_commission_percent": 75.0,
             "minimum_delivery_fee": 2.0,
             "per_km_rate": 0.5,
+        }, "updated_at": datetime.now(timezone.utc).isoformat()}},
+        upsert=True
+    )
+
+    # Seed default platform contact info (admin can edit later via UI)
+    await db.platform_settings.update_one(
+        {"key": "contact"},
+        {"$set": {"key": "contact", "value": {
+            "phone": "+1-800-TAYYIB",
+            "whatsapp": "+966555000000",
+            "email": "support@tayyib.com",
+            "address": "Tayyib HQ, Riyadh, Saudi Arabia",
+            "facebook": "https://facebook.com/tayyib",
+            "instagram": "https://instagram.com/tayyib",
+            "twitter": "https://twitter.com/tayyib",
+            "support_hours": "24/7",
         }, "updated_at": datetime.now(timezone.utc).isoformat()}},
         upsert=True
     )

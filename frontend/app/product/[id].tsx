@@ -31,7 +31,8 @@ export default function ProductDetail() {
     if (qty < minQty) { Alert.alert('Min qty', `${t('minQty')}: ${minQty}`); return; }
     add({ product_id: p.id, name: p.name, name_ar: p.name_ar, image_url: p.image_url,
       quantity: qty, price, is_wholesale: wholesale });
-    Alert.alert('✓', `${p.name} added to cart`);
+    // Redirect to cart (checkout) after adding
+    router.push('/cart');
   };
 
   return (

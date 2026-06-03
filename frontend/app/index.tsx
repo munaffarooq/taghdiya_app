@@ -6,6 +6,8 @@ import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useI18n } from '../src/i18n';
 import { useAuth } from '../src/auth';
 import { colors, radius, space } from '../src/theme';
+import AppHeader from '../components/AppHeader';
+import AppFooter from '../components/AppFooter';
 
 const API = process.env.EXPO_PUBLIC_BACKEND_URL;
 
@@ -46,29 +48,8 @@ export default function Index() {
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
-      <ScrollView contentContainerStyle={{ paddingBottom: 80 }} showsVerticalScrollIndicator={false}>
-        {/* ========== TOPBAR ========== */}
-        <View style={[styles.topbar, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-          <View style={[styles.brand, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-            <View style={styles.logoMark}><Text style={styles.logoMarkTxt}>ط</Text></View>
-            <View>
-              <Text style={styles.brandTxt}>{t('appName')}</Text>
-              <Text style={styles.brandSub}>{lang === 'en' ? 'الطيّب' : 'Tayyib'}</Text>
-            </View>
-          </View>
-          <View style={[{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }]}>
-            <Pressable testID="search-icon-btn" onPress={() => router.push('/search')} style={styles.iconBtn}>
-              <Ionicons name="search" size={18} color={colors.text} />
-            </Pressable>
-            <Pressable testID="notif-icon-btn" onPress={() => router.push('/notifications')} style={styles.iconBtn}>
-              <Ionicons name="notifications-outline" size={18} color={colors.text} />
-            </Pressable>
-            <Pressable testID="lang-toggle-btn" onPress={() => change(lang === 'en' ? 'ar' : 'en')} style={styles.langBtn}>
-              <Text style={styles.langBtnTxt}>{lang === 'en' ? 'العربية' : 'EN'}</Text>
-            </Pressable>
-          </View>
-        </View>
-
+      <AppHeader />
+      <ScrollView contentContainerStyle={{ paddingBottom: 0 }} showsVerticalScrollIndicator={false}>
         {/* ========== HERO ========== */}
         <ImageBackground
           source={{ uri: 'https://images.unsplash.com/photo-1606787366850-de6330128bfc?w=1600' }}
@@ -312,6 +293,8 @@ export default function Index() {
           </View>
           <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={20} color={colors.textDim} />
         </TouchableOpacity>
+
+        <AppFooter />
       </ScrollView>
     </SafeAreaView>
   );

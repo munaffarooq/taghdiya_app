@@ -1,13 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, TextInput, Alert } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, TextInput, Alert, Modal, Image } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useI18n } from '../src/i18n';
 import { useAuth } from '../src/auth';
 import { colors, radius, space } from '../src/theme';
+import AppHeader from '../components/AppHeader';
 
-type Tab = 'overview' | 'users' | 'orders' | 'compliance' | 'commission' | 'plans' | 'ads' | 'partners' | 'banking';
+type Tab = 'overview' | 'users' | 'vendors' | 'products' | 'orders' | 'reviews' | 'ads' | 'partners' | 'plans' | 'commission' | 'contact' | 'banking';
 
 export default function Admin() {
   const router = useRouter();
@@ -18,7 +19,9 @@ export default function Admin() {
   const [data, setData] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [commission, setCommission] = useState<any>(null);
-  const [savingComm, setSavingComm] = useState(false);
+  const [contact, setContact] = useState<any>(null);
+  const [editItem, setEditItem] = useState<any>(null);
+  const [showForm, setShowForm] = useState(false);
 
   useEffect(() => {
     if (!user) { router.replace('/auth/login'); return; }
@@ -26,76 +29,190 @@ export default function Admin() {
     api('/admin/stats').then(setStats).catch(() => {});
   }, [user]);
 
-  useEffect(() => {
+  const reload = async () => {
     if (!user || user.role !== 'admin') return;
-    if (tab === 'overview') return;
-    if (tab === 'banking') { router.push('/admin/banking'); return; }
+    if (tab === 'overview' || tab === 'banking') return;
     setLoading(true); setData([]);
-    let path: string;
-    if (tab === 'compliance') path = '/compliance/submissions';
-    else if (tab === 'plans') path = '/vendor-plans';
-    else if (tab === 'partners') path = '/delivery/partners';
-    else if (tab === 'ads') path = '/admin/orders';
-    else if (tab === 'commission') {
-      api('/delivery/settings').then(setCommission).catch(() => {}).finally(() => setLoading(false));
-      return;
-    }
-    else path = `/admin/${tab}`;
-
-    if (tab === 'ads') {
-      Promise.all([
-        fetch(`${process.env.EXPO_PUBLIC_BACKEND_URL}/api/ads/featured?placement=home_hero`).then(r => r.json()),
-        fetch(`${process.env.EXPO_PUBLIC_BACKEND_URL}/api/ads/featured?placement=home_featured`).then(r => r.json()),
-      ]).then(([a, b]) => setData([...a, ...b])).finally(() => setLoading(false));
-    } else {
-      api(path).then(setData).catch(() => {}).finally(() => setLoading(false));
-    }
-  }, [tab]);
-
-  const togglePartnerStatus = async (pid: string, currentStatus: string) => {
-    const newStatus = currentStatus === 'active' ? 'suspended' : 'active';
     try {
-      await api(`/delivery/partners/${pid}`, { method: 'PUT', body: { status: newStatus } });
-      const refreshed = await api('/delivery/partners');
-      setData(refreshed);
+      let path = '';
+      if (tab === 'users') path = '/admin/users';
+      else if (tab === 'vendors') path = '/vendors';
+      else if (tab === 'products') path = '/products';
+      else if (tab === 'orders') path = '/admin/orders';
+      else if (tab === 'reviews') path = '/reviews';
+      else if (tab === 'plans') path = '/vendor-plans';
+      else if (tab === 'partners') path = '/delivery/partners';
+      else if (tab === 'ads') {
+        const a = await fetch(`${process.env.EXPO_PUBLIC_BACKEND_URL}/api/ads/featured?placement=home_hero`).then(r => r.json());
+        const b = await fetch(`${process.env.EXPO_PUBLIC_BACKEND_URL}/api/ads/featured?placement=home_featured`).then(r => r.json());
+        setData([...a, ...b]); setLoading(false); return;
+      }
+      else if (tab === 'commission') {
+        const c = await api('/delivery/settings'); setCommission(c); setLoading(false); return;
+      }
+      else if (tab === 'contact') {
+        const r = await fetch(`${process.env.EXPO_PUBLIC_BACKEND_URL}/api/platform/contact`).then(x => x.json());
+        setContact(r); setLoading(false); return;
+      }
+      const list = await api(path);
+      setData(list || []);
+    } catch (e: any) { console.warn(e); }
+    setLoading(false);
+  };
+
+  useEffect(() => { reload(); }, [tab]);
+
+  // ---- CRUD ACTIONS ----
+  const openCreate = () => { setEditItem({ __new: true }); setShowForm(true); };
+  const openEdit = (item: any) => { setEditItem({ ...item }); setShowForm(true); };
+  const closeForm = () => { setShowForm(false); setEditItem(null); };
+
+  const confirmDelete = (label: string, onYes: () => void) => {
+    Alert.alert(
+      lang === 'ar' ? 'تأكيد الحذف' : 'Confirm Delete',
+      lang === 'ar' ? `هل تريد حذف "${label}"؟` : `Delete "${label}"?`,
+      [
+        { text: lang === 'ar' ? 'إلغاء' : 'Cancel', style: 'cancel' },
+        { text: lang === 'ar' ? 'حذف' : 'Delete', style: 'destructive', onPress: onYes }
+      ]
+    );
+  };
+
+  const submitForm = async () => {
+    if (!editItem) return;
+    try {
+      if (tab === 'users') {
+        if (editItem.__new) {
+          await api('/auth/register', { method: 'POST', body: {
+            email: editItem.email, password: editItem.password || 'Pass@2026',
+            full_name: editItem.full_name, role: editItem.role || 'customer', phone: editItem.phone || ''
+          }});
+        } else {
+          await api(`/admin/users/${editItem.id}`, { method: 'PUT', body: {
+            full_name: editItem.full_name, role: editItem.role, phone: editItem.phone,
+            ...(editItem.password ? { password: editItem.password } : {})
+          }});
+        }
+      } else if (tab === 'vendors') {
+        if (editItem.__new) {
+          Alert.alert('!', lang === 'ar' ? 'البائعون يُنشأون من حسابهم' : 'Vendors create their own stores');
+          return;
+        }
+        await api(`/admin/vendors/${editItem.id}`, { method: 'PUT', body: {
+          name: editItem.name, name_ar: editItem.name_ar, type: editItem.type,
+          city: editItem.city, country: editItem.country, phone: editItem.phone,
+          verified: editItem.verified
+        }});
+      } else if (tab === 'products') {
+        if (editItem.__new) {
+          await api('/products', { method: 'POST', body: {
+            vendor_id: editItem.vendor_id, name: editItem.name, name_ar: editItem.name_ar || '',
+            description: editItem.description || '', retail_price: parseFloat(editItem.retail_price) || 0,
+            wholesale_price: parseFloat(editItem.wholesale_price) || 0,
+            stock: parseInt(editItem.stock) || 100, calories: parseFloat(editItem.calories) || 0,
+            quality_grade: parseInt(editItem.quality_grade) || 5, category: editItem.category || 'other',
+            image_url: editItem.image_url || ''
+          }});
+        } else {
+          await api(`/products/${editItem.id}`, { method: 'PUT', body: {
+            name: editItem.name, name_ar: editItem.name_ar,
+            retail_price: parseFloat(editItem.retail_price) || 0,
+            wholesale_price: parseFloat(editItem.wholesale_price) || 0,
+            stock: parseInt(editItem.stock) || 0,
+            quality_grade: parseInt(editItem.quality_grade) || 5,
+            calories: parseFloat(editItem.calories) || 0,
+            description: editItem.description || '',
+          }});
+        }
+      } else if (tab === 'orders') {
+        await api(`/admin/orders/${editItem.id}/status`, { method: 'PUT', body: { status: editItem.status, note: editItem.admin_note || '' }});
+      } else if (tab === 'reviews') {
+        await api(`/reviews/${editItem.id}`, { method: 'PUT', body: { rating: parseFloat(editItem.rating), comment: editItem.comment }});
+      } else if (tab === 'plans') {
+        if (editItem.__new) {
+          await api('/vendor-plans', { method: 'POST', body: editItem });
+        }
+      } else if (tab === 'partners') {
+        await api(`/delivery/partners/${editItem.id}`, { method: 'PUT', body: {
+          status: editItem.status, commission_percent: parseFloat(editItem.commission_percent),
+          coverage_cities: typeof editItem.coverage_cities === 'string' ? editItem.coverage_cities.split(',').map((s: string) => s.trim()) : editItem.coverage_cities,
+          avg_delivery_time_minutes: parseInt(editItem.avg_delivery_time_minutes) || 30,
+          rating: parseFloat(editItem.rating) || 0
+        }});
+      } else if (tab === 'ads') {
+        await api(`/ads/${editItem.id}`, { method: 'PUT', body: {
+          title: editItem.title, title_ar: editItem.title_ar, image_url: editItem.image_url,
+          budget: parseFloat(editItem.budget) || 0, status: editItem.status
+        }});
+      }
+      closeForm();
+      reload();
+      Alert.alert(lang === 'ar' ? 'تم' : 'Done');
+    } catch (e: any) {
+      Alert.alert('Error', e.message || 'Failed');
+    }
+  };
+
+  const deleteItem = async (item: any) => {
+    try {
+      if (tab === 'users') await api(`/admin/users/${item.id}`, { method: 'DELETE' });
+      else if (tab === 'vendors') await api(`/admin/vendors/${item.id}`, { method: 'DELETE' });
+      else if (tab === 'products') await api(`/products/${item.id}`, { method: 'DELETE' });
+      else if (tab === 'orders') await api(`/admin/orders/${item.id}`, { method: 'DELETE' });
+      else if (tab === 'reviews') await api(`/reviews/${item.id}`, { method: 'DELETE' });
+      else if (tab === 'ads') await api(`/ads/${item.id}`, { method: 'DELETE' });
+      else if (tab === 'partners') await api(`/delivery/partners/${item.id}`, { method: 'DELETE' });
+      reload();
+    } catch (e: any) { Alert.alert('Error', e.message); }
+  };
+
+  const cancelOrder = async (oid: string) => {
+    try {
+      await api(`/orders/${oid}/cancel`, { method: 'POST', body: { reason: 'Cancelled by admin' }});
+      reload();
+      Alert.alert(lang === 'ar' ? 'تم الإلغاء' : 'Cancelled');
     } catch (e: any) { Alert.alert('Error', e.message); }
   };
 
   const saveCommission = async () => {
-    if (!commission) return;
-    setSavingComm(true);
     try {
       await api('/delivery/settings', { method: 'PUT', body: commission });
       Alert.alert(lang === 'ar' ? 'تم الحفظ' : 'Saved');
     } catch (e: any) { Alert.alert('Error', e.message); }
-    setSavingComm(false);
+  };
+
+  const saveContact = async () => {
+    try {
+      await api('/admin/platform/contact', { method: 'PUT', body: contact });
+      Alert.alert(lang === 'ar' ? 'تم الحفظ' : 'Saved');
+    } catch (e: any) { Alert.alert('Error', e.message); }
   };
 
   if (!user || user.role !== 'admin') return null;
 
   const TABS = [
     { k: 'overview', l: lang === 'ar' ? 'نظرة عامة' : 'Overview', i: 'stats-chart' },
-    { k: 'users', l: t('users'), i: 'people' },
-    { k: 'orders', l: t('orders'), i: 'receipt' },
-    { k: 'compliance', l: t('submissions'), i: 'shield-checkmark' },
-    { k: 'commission', l: t('commissionRate'), i: 'cash' },
-    { k: 'plans', l: t('vendorPlans'), i: 'diamond' },
-    { k: 'ads', l: t('myAds'), i: 'megaphone' },
+    { k: 'users', l: lang === 'ar' ? 'مستخدمون' : 'Users', i: 'people' },
+    { k: 'vendors', l: lang === 'ar' ? 'بائعون' : 'Vendors', i: 'storefront' },
+    { k: 'products', l: lang === 'ar' ? 'منتجات' : 'Products', i: 'cube' },
+    { k: 'orders', l: lang === 'ar' ? 'طلبات' : 'Orders', i: 'receipt' },
+    { k: 'reviews', l: lang === 'ar' ? 'تقييمات' : 'Reviews', i: 'star' },
+    { k: 'ads', l: lang === 'ar' ? 'إعلانات' : 'Ads', i: 'megaphone' },
     { k: 'partners', l: lang === 'ar' ? 'شركاء التوصيل' : 'Partners', i: 'bicycle' },
-    { k: 'banking', l: lang === 'ar' ? 'البنك' : 'Banking', i: 'card' },
+    { k: 'plans', l: lang === 'ar' ? 'باقات' : 'Plans', i: 'diamond' },
+    { k: 'commission', l: lang === 'ar' ? 'عمولات' : 'Commission', i: 'cash' },
+    { k: 'contact', l: lang === 'ar' ? 'تواصل' : 'Contact', i: 'call' },
+    { k: 'banking', l: lang === 'ar' ? 'بنك' : 'Banking', i: 'card' },
   ];
+
+  const CREATABLE: Tab[] = ['users', 'products', 'plans'];
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
-      <View style={[styles.header, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-        <TouchableOpacity testID="back-btn" onPress={() => router.back()} style={styles.iconBtn}>
-          <Ionicons name={isRTL ? 'chevron-forward' : 'chevron-back'} size={22} color={colors.text} />
-        </TouchableOpacity>
-        <Text style={styles.title}>{t('adminDashboard')}</Text>
-        <View style={{ width: 40 }} />
-      </View>
+      <AppHeader title={lang === 'ar' ? 'لوحة الإدارة' : 'Admin Dashboard'} showBack />
 
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ paddingHorizontal: space.lg, gap: 8, paddingVertical: 8 }}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, maxHeight: 56 }}
+        contentContainerStyle={{ paddingHorizontal: space.lg, gap: 8, paddingVertical: 8 }}>
         {TABS.map((x: any) => (
           <TouchableOpacity key={x.k} testID={`tab-${x.k}`} style={[styles.tab, tab === x.k && styles.tabActive]} onPress={() => setTab(x.k)}>
             <Ionicons name={x.i} size={14} color={tab === x.k ? colors.primaryText : colors.text} />
@@ -105,110 +222,334 @@ export default function Admin() {
       </ScrollView>
 
       <ScrollView contentContainerStyle={{ padding: space.lg, paddingBottom: 60 }}>
+        {/* ============ HEADER WITH CREATE BUTTON ============ */}
+        {CREATABLE.includes(tab) && (
+          <TouchableOpacity testID="btn-create" style={styles.createBtn} onPress={openCreate}>
+            <Ionicons name="add-circle" size={20} color={colors.primaryText} />
+            <Text style={styles.createTxt}>{lang === 'ar' ? '+ إضافة جديد' : '+ Create New'}</Text>
+          </TouchableOpacity>
+        )}
+        {tab === 'banking' && (
+          <TouchableOpacity testID="open-banking" style={styles.createBtn} onPress={() => router.push('/admin/banking')}>
+            <MaterialCommunityIcons name="bank" size={20} color={colors.primaryText} />
+            <Text style={styles.createTxt}>{lang === 'ar' ? 'فتح صفحة البنك والمدفوعات' : 'Open Banking Page'}</Text>
+          </TouchableOpacity>
+        )}
+
+        {/* ============ OVERVIEW ============ */}
         {tab === 'overview' && stats && (
           <View style={{ gap: 10 }}>
-            <View style={[styles.grid, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-              <Stat label={t('users')} value={stats.users} icon="people" />
-              <Stat label="Vendors" value={stats.vendors} icon="storefront" />
-            </View>
-            <View style={[styles.grid, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-              <Stat label="Products" value={stats.products} icon="cube" />
-              <Stat label={t('orders')} value={stats.orders} icon="receipt" />
-            </View>
-            <View style={[styles.grid, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-              <Stat label={t('submissions')} value={stats.compliance_submissions} icon="shield" />
-              <Stat label={t('revenue')} value={`$${stats.revenue || 0}`} icon="cash" hi />
-            </View>
+            <Row><Stat label={lang==='ar'?'مستخدمون':'Users'} value={stats.users} icon="people" /><Stat label={lang==='ar'?'بائعون':'Vendors'} value={stats.vendors} icon="storefront" /></Row>
+            <Row><Stat label={lang==='ar'?'منتجات':'Products'} value={stats.products} icon="cube" /><Stat label={lang==='ar'?'طلبات':'Orders'} value={stats.orders} icon="receipt" /></Row>
+            <Row><Stat label={lang==='ar'?'موافقات':'Compliance'} value={stats.compliance_submissions} icon="shield" /><Stat label={lang==='ar'?'إيرادات':'Revenue'} value={`$${stats.revenue || 0}`} icon="cash" hi /></Row>
           </View>
         )}
 
         {loading && <ActivityIndicator color={colors.primary} style={{ marginTop: 20 }} />}
 
+        {/* ============ USERS ============ */}
         {tab === 'users' && data.map((u: any) => (
-          <View key={u.id} style={styles.row}>
-            <Text style={styles.rowName}>{u.full_name}</Text>
-            <Text style={styles.rowMeta}>{u.email} • {u.role}</Text>
-          </View>
+          <ItemCard key={u.id}>
+            <View style={[styles.rowTop, { flexDirection: 'row' }]}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.itemTitle}>{u.full_name}</Text>
+                <Text style={styles.itemMeta}>{u.email}</Text>
+                <View style={[{ flexDirection: 'row', gap: 6, marginTop: 4 }]}>
+                  <RoleBadge role={u.role} />
+                  {u.phone && <Text style={styles.itemMeta}>📱 {u.phone}</Text>}
+                </View>
+              </View>
+              <ActionBtns onEdit={() => openEdit(u)} onDelete={() => confirmDelete(u.full_name, () => deleteItem(u))} />
+            </View>
+          </ItemCard>
         ))}
 
+        {/* ============ VENDORS ============ */}
+        {tab === 'vendors' && data.map((v: any) => (
+          <ItemCard key={v.id}>
+            <View style={[styles.rowTop, { flexDirection: 'row' }]}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.itemTitle}>{lang === 'ar' && v.name_ar ? v.name_ar : v.name} {v.verified && <Ionicons name="checkmark-circle" size={14} color={colors.primary} />}</Text>
+                <Text style={styles.itemMeta}>{v.type} • {v.city}, {v.country}</Text>
+                <Text style={styles.itemMeta}>⭐ {v.rating?.toFixed(1) || '—'} ({v.review_count || 0})</Text>
+              </View>
+              <ActionBtns onEdit={() => openEdit(v)} onDelete={() => confirmDelete(v.name, () => deleteItem(v))} />
+            </View>
+          </ItemCard>
+        ))}
+
+        {/* ============ PRODUCTS ============ */}
+        {tab === 'products' && data.map((p: any) => (
+          <ItemCard key={p.id}>
+            <View style={[styles.rowTop, { flexDirection: 'row' }]}>
+              {p.image_url && <Image source={{ uri: p.image_url }} style={styles.prodImg} />}
+              <View style={{ flex: 1, marginHorizontal: 8 }}>
+                <Text style={styles.itemTitle}>{lang === 'ar' && p.name_ar ? p.name_ar : p.name}</Text>
+                <Text style={styles.itemMeta}>${p.retail_price} • Stock: {p.stock}</Text>
+                <View style={[{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 }]}>
+                  <MaterialCommunityIcons name="star-four-points" size={12} color={colors.accent} />
+                  <Text style={styles.itemMeta}>Quality: {p.quality_grade}/10 • {p.calories} kcal</Text>
+                </View>
+                <Text style={styles.itemMeta}>⭐ {p.rating?.toFixed?.(1) || '—'} ({p.review_count || 0})</Text>
+              </View>
+              <ActionBtns onEdit={() => openEdit(p)} onDelete={() => confirmDelete(p.name, () => deleteItem(p))} />
+            </View>
+          </ItemCard>
+        ))}
+
+        {/* ============ ORDERS ============ */}
         {tab === 'orders' && data.map((o: any) => (
-          <View key={o.id} style={styles.row}>
-            <Text style={styles.rowName}>#{o.id.slice(0, 8)} • ${o.total}</Text>
-            <Text style={styles.rowMeta}>{o.customer_name} • {o.payment_method} • {o.payment_status}</Text>
-          </View>
+          <ItemCard key={o.id}>
+            <View style={[styles.rowTop, { flexDirection: 'row' }]}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.itemTitle}>#{o.id.slice(0, 8)} — ${o.total}</Text>
+                <Text style={styles.itemMeta}>{o.customer_name} • {o.phone}</Text>
+                <View style={[{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 }]}>
+                  <View style={[styles.statusPill, { backgroundColor: o.status === 'delivered' ? colors.primary + '33' : o.status === 'cancelled' ? '#FF6B6B33' : '#FFB34733' }]}>
+                    <Text style={[styles.statusPillTxt, { color: o.status === 'delivered' ? colors.primary : o.status === 'cancelled' ? '#FF6B6B' : '#FFB347' }]}>{o.status}</Text>
+                  </View>
+                  <Text style={styles.itemMeta}>{o.payment_method}</Text>
+                </View>
+              </View>
+              <View style={{ flexDirection: 'row', gap: 4 }}>
+                <ActionBtn icon="create-outline" color={colors.accent} onPress={() => openEdit(o)} />
+                {o.status !== 'cancelled' && o.status !== 'delivered' && (
+                  <ActionBtn icon="close-circle-outline" color="#FF6B6B" onPress={() => confirmDelete(`Order #${o.id.slice(0,8)}`, () => cancelOrder(o.id))} />
+                )}
+                <ActionBtn icon="trash-outline" color={colors.danger} onPress={() => confirmDelete(`Order #${o.id.slice(0,8)}`, () => deleteItem(o))} />
+              </View>
+            </View>
+          </ItemCard>
         ))}
 
-        {tab === 'compliance' && data.map((s: any) => (
-          <View key={s.id} style={styles.row}>
-            <Text style={styles.rowName}>{s.authority_name} ({s.country})</Text>
-            <Text style={styles.rowMeta}>{s.contact_person} • {s.email}</Text>
-            <Text style={styles.rowMsg}>{s.message}</Text>
-          </View>
+        {/* ============ REVIEWS ============ */}
+        {tab === 'reviews' && data.map((r: any) => (
+          <ItemCard key={r.id}>
+            <View style={[styles.rowTop, { flexDirection: 'row' }]}>
+              <View style={{ flex: 1 }}>
+                <View style={[{ flexDirection: 'row', alignItems: 'center', gap: 6 }]}>
+                  {[1, 2, 3, 4, 5].map(i => (
+                    <Ionicons key={i} name={i <= r.rating ? 'star' : 'star-outline'} size={14} color={colors.accent} />
+                  ))}
+                  <Text style={styles.itemMeta}>{r.rating}/5</Text>
+                </View>
+                <Text style={styles.itemTitle}>{r.user_name || 'Anonymous'}</Text>
+                <Text style={styles.itemMeta}>{r.target_type}: {r.target_id?.slice?.(0, 8)}</Text>
+                {r.comment && <Text style={styles.itemDesc}>"{r.comment}"</Text>}
+              </View>
+              <ActionBtns onEdit={() => openEdit(r)} onDelete={() => confirmDelete('this review', () => deleteItem(r))} />
+            </View>
+          </ItemCard>
         ))}
 
+        {/* ============ ADS ============ */}
+        {tab === 'ads' && data.map((a: any) => (
+          <ItemCard key={a.id}>
+            <View style={[styles.rowTop, { flexDirection: 'row' }]}>
+              {a.image_url && <Image source={{ uri: a.image_url }} style={styles.prodImg} />}
+              <View style={{ flex: 1, marginHorizontal: 8 }}>
+                <Text style={styles.itemTitle}>{lang === 'ar' && a.title_ar ? a.title_ar : a.title}</Text>
+                <Text style={styles.itemMeta}>{a.vendor_name} • {a.placement}</Text>
+                <Text style={styles.itemMeta}>👁 {a.impressions} • 🖱 {a.clicks} • 💰 ${a.budget}</Text>
+                <Text style={[styles.itemMeta, { color: a.status === 'active' ? colors.primary : colors.textMuted }]}>● {a.status}</Text>
+              </View>
+              <ActionBtns onEdit={() => openEdit(a)} onDelete={() => confirmDelete(a.title, () => deleteItem(a))} />
+            </View>
+          </ItemCard>
+        ))}
+
+        {/* ============ PARTNERS ============ */}
+        {tab === 'partners' && data.map((p: any) => (
+          <ItemCard key={p.id}>
+            <View style={[styles.rowTop, { flexDirection: 'row' }]}>
+              <MaterialCommunityIcons name="truck" size={28} color={p.status === 'active' ? colors.primary : colors.textMuted} />
+              <View style={{ flex: 1, marginHorizontal: 8 }}>
+                <Text style={styles.itemTitle}>{p.company_name}</Text>
+                <Text style={styles.itemMeta}>{p.city}, {p.country} • Fleet: {p.fleet_size}</Text>
+                <Text style={styles.itemMeta}>💰 {p.commission_percent}% • ⏱ {p.avg_delivery_time_minutes}m • ⭐ {p.rating?.toFixed?.(1)}</Text>
+                <Text style={styles.itemMeta}>📍 {(p.coverage_cities || []).join(', ')}</Text>
+                <View style={[styles.statusPill, { backgroundColor: p.status === 'active' ? colors.primary + '33' : '#FFB34733', alignSelf: 'flex-start', marginTop: 4 }]}>
+                  <Text style={[styles.statusPillTxt, { color: p.status === 'active' ? colors.primary : '#FFB347' }]}>{p.status}</Text>
+                </View>
+              </View>
+              <ActionBtns onEdit={() => openEdit(p)} onDelete={() => confirmDelete(p.company_name, () => deleteItem(p))} />
+            </View>
+          </ItemCard>
+        ))}
+
+        {/* ============ PLANS ============ */}
+        {tab === 'plans' && data.map((pl: any) => (
+          <ItemCard key={pl.id}>
+            <View style={[styles.rowTop, { flexDirection: 'row' }]}>
+              <MaterialCommunityIcons name="diamond-stone" size={28} color={colors.primary} />
+              <View style={{ flex: 1, marginHorizontal: 8 }}>
+                <Text style={styles.itemTitle}>{lang === 'ar' && pl.name_ar ? pl.name_ar : pl.name}</Text>
+                <Text style={styles.itemMeta}>{pl.tier} • ${pl.price}/{pl.frequency}</Text>
+                <Text style={styles.itemMeta}>📦 {pl.max_products} products • 📢 {pl.max_ads} ads</Text>
+              </View>
+            </View>
+          </ItemCard>
+        ))}
+
+        {/* ============ COMMISSION ============ */}
         {tab === 'commission' && commission && (
           <View style={{ gap: 12 }}>
-            <View style={styles.commHero}>
-              <MaterialCommunityIcons name="percent-circle" size={32} color={colors.primary} />
-              <Text style={styles.commHeroTxt}>{lang === 'ar' ? 'إدارة عمولات التوصيل ورسوم المنصة' : 'Manage delivery commissions & platform fees'}</Text>
-            </View>
-            <Text style={styles.lbl}>{lang === 'ar' ? 'عمولة المنصة %' : 'Platform Fee %'}</Text>
-            <TextInput testID="comm-platform" style={styles.input} value={String(commission.platform_fee_percent)} onChangeText={(v) => setCommission({ ...commission, platform_fee_percent: parseFloat(v) || 0 })} keyboardType="numeric" />
-            <Text style={styles.lbl}>{lang === 'ar' ? 'نسبة السائق %' : 'Driver Commission %'}</Text>
-            <TextInput testID="comm-driver" style={styles.input} value={String(commission.driver_commission_percent)} onChangeText={(v) => setCommission({ ...commission, driver_commission_percent: parseFloat(v) || 0 })} keyboardType="numeric" />
-            <Text style={styles.lbl}>{lang === 'ar' ? 'الحد الأدنى للتوصيل $' : 'Min Delivery Fee $'}</Text>
-            <TextInput testID="comm-min" style={styles.input} value={String(commission.minimum_delivery_fee)} onChangeText={(v) => setCommission({ ...commission, minimum_delivery_fee: parseFloat(v) || 0 })} keyboardType="numeric" />
-            <Text style={styles.lbl}>{lang === 'ar' ? 'سعر الكم $' : 'Per KM Rate $'}</Text>
-            <TextInput testID="comm-km" style={styles.input} value={String(commission.per_km_rate)} onChangeText={(v) => setCommission({ ...commission, per_km_rate: parseFloat(v) || 0 })} keyboardType="numeric" />
-            <TouchableOpacity testID="save-commission" style={styles.saveBtn} onPress={saveCommission} disabled={savingComm}>
-              <Text style={styles.saveBtnTxt}>{savingComm ? '...' : t('save')}</Text>
+            <Text style={styles.label}>{lang === 'ar' ? 'عمولة المنصة %' : 'Platform Fee %'}</Text>
+            <TextInput style={styles.input} value={String(commission.platform_fee_percent)} onChangeText={(v) => setCommission({ ...commission, platform_fee_percent: parseFloat(v) || 0 })} keyboardType="numeric" />
+            <Text style={styles.label}>{lang === 'ar' ? 'نسبة السائق %' : 'Driver Commission %'}</Text>
+            <TextInput style={styles.input} value={String(commission.driver_commission_percent)} onChangeText={(v) => setCommission({ ...commission, driver_commission_percent: parseFloat(v) || 0 })} keyboardType="numeric" />
+            <Text style={styles.label}>{lang === 'ar' ? 'الحد الأدنى للتوصيل $' : 'Min Delivery Fee $'}</Text>
+            <TextInput style={styles.input} value={String(commission.minimum_delivery_fee)} onChangeText={(v) => setCommission({ ...commission, minimum_delivery_fee: parseFloat(v) || 0 })} keyboardType="numeric" />
+            <Text style={styles.label}>{lang === 'ar' ? 'سعر الكم $' : 'Per KM Rate $'}</Text>
+            <TextInput style={styles.input} value={String(commission.per_km_rate)} onChangeText={(v) => setCommission({ ...commission, per_km_rate: parseFloat(v) || 0 })} keyboardType="numeric" />
+            <TouchableOpacity style={styles.saveBtn} onPress={saveCommission}>
+              <Text style={styles.saveBtnTxt}>{lang === 'ar' ? 'حفظ' : 'Save'}</Text>
             </TouchableOpacity>
           </View>
         )}
 
-        {tab === 'plans' && data.map((p: any) => (
-          <View key={p.id} style={styles.row}>
-            <View style={[{ flexDirection: 'row', alignItems: 'center', gap: 8 }]}>
-              <MaterialCommunityIcons name="diamond-stone" size={18} color={colors.primary} />
-              <Text style={styles.rowName}>{lang === 'ar' && p.name_ar ? p.name_ar : p.name}</Text>
-            </View>
-            <Text style={styles.rowMeta}>{p.tier} • ${p.price}/{p.frequency} • {p.max_products} products • {p.max_ads} ads</Text>
-            {p.featured_listing && <Text style={[styles.rowMeta, { color: colors.primary }]}>★ {t('featured')}</Text>}
-          </View>
-        ))}
-
-        {tab === 'ads' && data.map((a: any) => (
-          <View key={a.id} style={styles.row}>
-            <Text style={styles.rowName}>{lang === 'ar' && a.title_ar ? a.title_ar : a.title}</Text>
-            <Text style={styles.rowMeta}>{a.vendor_name} • {a.placement} • {a.status}</Text>
-            <Text style={styles.rowMeta}>{a.impressions} {t('impressions')} • {a.clicks} {t('clicks')} • ${a.spent} {lang === 'ar' ? 'أُنفق' : 'spent'}</Text>
-          </View>
-        ))}
-
-        {tab === 'partners' && data.map((p: any) => (
-          <View key={p.id} style={styles.row}>
-            <View style={[{ flexDirection: 'row', alignItems: 'center', gap: 8 }]}>
-              <MaterialCommunityIcons name="truck" size={18} color={p.status === 'active' ? colors.primary : colors.textMuted} />
-              <Text style={styles.rowName}>{p.company_name}</Text>
-              <View style={[styles.statusPill, { backgroundColor: p.status === 'active' ? colors.primary + '33' : p.status === 'pending' ? '#FFB34733' : '#FF6B6B33' }]}>
-                <Text style={[styles.statusPillTxt, { color: p.status === 'active' ? colors.primary : p.status === 'pending' ? '#FFB347' : '#FF6B6B' }]}>{p.status}</Text>
+        {/* ============ CONTACT ============ */}
+        {tab === 'contact' && contact && (
+          <View style={{ gap: 10 }}>
+            <Text style={styles.lblSection}>{lang === 'ar' ? 'معلومات التواصل (تظهر للعملاء)' : 'Public Contact (shown to users)'}</Text>
+            {[
+              { k: 'phone', l: 'Phone' }, { k: 'whatsapp', l: 'WhatsApp' }, { k: 'email', l: 'Email' },
+              { k: 'address', l: 'Address' }, { k: 'facebook', l: 'Facebook URL' },
+              { k: 'instagram', l: 'Instagram URL' }, { k: 'twitter', l: 'Twitter URL' }, { k: 'support_hours', l: 'Support Hours' }
+            ].map(f => (
+              <View key={f.k}>
+                <Text style={styles.label}>{f.l}</Text>
+                <TextInput style={styles.input} value={contact[f.k] || ''} onChangeText={(v) => setContact({ ...contact, [f.k]: v })} placeholderTextColor={colors.textMuted} />
               </View>
-            </View>
-            <Text style={styles.rowMeta}>{p.city}, {p.country} • Fleet: {p.fleet_size}</Text>
-            <Text style={styles.rowMeta}>{lang === 'ar' ? 'العمولة' : 'Commission'}: {p.commission_percent}% • {lang === 'ar' ? 'متوسط الوقت' : 'Avg time'}: {p.avg_delivery_time_minutes}min • ⭐ {p.rating.toFixed(1)}</Text>
-            <Text style={styles.rowMeta}>{lang === 'ar' ? 'التغطية' : 'Coverage'}: {(p.coverage_cities || []).join(', ')}</Text>
-            <Text style={styles.rowMeta}>{lang === 'ar' ? 'إجمالي التوصيلات' : 'Total Deliveries'}: {p.total_deliveries}</Text>
-            <TouchableOpacity testID={`toggle-partner-${p.id}`} style={[styles.toggleBtn, p.status !== 'active' && { backgroundColor: colors.primary }]} onPress={() => togglePartnerStatus(p.id, p.status)}>
-              <Text style={[styles.toggleBtnTxt, p.status !== 'active' && { color: colors.primaryText }]}>
-                {p.status === 'active' ? (lang === 'ar' ? 'تعليق' : 'Suspend') : (lang === 'ar' ? 'تفعيل' : 'Activate')}
-              </Text>
+            ))}
+            <TouchableOpacity testID="save-contact" style={styles.saveBtn} onPress={saveContact}>
+              <Text style={styles.saveBtnTxt}>{lang === 'ar' ? 'حفظ' : 'Save'}</Text>
             </TouchableOpacity>
           </View>
-        ))}
+        )}
       </ScrollView>
+
+      {/* ============ EDIT FORM MODAL ============ */}
+      <Modal visible={showForm} animationType="slide" transparent>
+        <View style={styles.modalBg}>
+          <View style={styles.modalCard}>
+            <View style={[{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }]}>
+              <Text style={styles.modalTitle}>{editItem?.__new ? (lang === 'ar' ? 'إضافة جديد' : 'Create New') : (lang === 'ar' ? 'تعديل' : 'Edit')} {tab}</Text>
+              <TouchableOpacity onPress={closeForm}><Ionicons name="close" size={22} color={colors.text} /></TouchableOpacity>
+            </View>
+            <ScrollView showsVerticalScrollIndicator={false}>
+              {editItem && tab === 'users' && (
+                <>
+                  <Field label="Full Name" value={editItem.full_name} onChange={(v: string) => setEditItem({ ...editItem, full_name: v })} />
+                  <Field label="Email" value={editItem.email} onChange={(v: string) => setEditItem({ ...editItem, email: v })} kb="email-address" disabled={!editItem.__new} />
+                  <Field label="Phone" value={editItem.phone} onChange={(v: string) => setEditItem({ ...editItem, phone: v })} kb="phone-pad" />
+                  <Text style={styles.label}>Role</Text>
+                  <View style={[{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }]}>
+                    {['admin', 'vendor', 'customer', 'delivery'].map(r => (
+                      <TouchableOpacity key={r} style={[styles.roleChip, editItem.role === r && styles.roleChipActive]} onPress={() => setEditItem({ ...editItem, role: r })}>
+                        <Text style={[styles.roleChipTxt, editItem.role === r && { color: colors.primaryText }]}>{r}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                  <Field label={editItem.__new ? "Password" : "New Password (optional)"} value={editItem.password || ''} onChange={(v: string) => setEditItem({ ...editItem, password: v })} secure />
+                </>
+              )}
+              {editItem && tab === 'vendors' && (
+                <>
+                  <Field label="Name (EN)" value={editItem.name} onChange={(v: string) => setEditItem({ ...editItem, name: v })} />
+                  <Field label="Name (AR)" value={editItem.name_ar} onChange={(v: string) => setEditItem({ ...editItem, name_ar: v })} />
+                  <Field label="Type" value={editItem.type} onChange={(v: string) => setEditItem({ ...editItem, type: v })} />
+                  <Field label="City" value={editItem.city} onChange={(v: string) => setEditItem({ ...editItem, city: v })} />
+                  <Field label="Country" value={editItem.country} onChange={(v: string) => setEditItem({ ...editItem, country: v })} />
+                  <Field label="Phone" value={editItem.phone} onChange={(v: string) => setEditItem({ ...editItem, phone: v })} />
+                  <TouchableOpacity style={[styles.toggle, editItem.verified && { backgroundColor: colors.primary + '33' }]} onPress={() => setEditItem({ ...editItem, verified: !editItem.verified })}>
+                    <Text style={styles.toggleTxt}>{editItem.verified ? '✓ Verified' : 'Unverified'}</Text>
+                  </TouchableOpacity>
+                </>
+              )}
+              {editItem && tab === 'products' && (
+                <>
+                  {editItem.__new && (
+                    <>
+                      <Field label="Vendor ID" value={editItem.vendor_id} onChange={(v: string) => setEditItem({ ...editItem, vendor_id: v })} />
+                      <Field label="Category" value={editItem.category} onChange={(v: string) => setEditItem({ ...editItem, category: v })} />
+                    </>
+                  )}
+                  <Field label="Name (EN)" value={editItem.name} onChange={(v: string) => setEditItem({ ...editItem, name: v })} />
+                  <Field label="Name (AR)" value={editItem.name_ar} onChange={(v: string) => setEditItem({ ...editItem, name_ar: v })} />
+                  <Field label="Description" value={editItem.description} onChange={(v: string) => setEditItem({ ...editItem, description: v })} multi />
+                  <Field label="Retail Price $" value={String(editItem.retail_price || '')} onChange={(v: string) => setEditItem({ ...editItem, retail_price: v })} kb="numeric" />
+                  <Field label="Wholesale Price $" value={String(editItem.wholesale_price || '')} onChange={(v: string) => setEditItem({ ...editItem, wholesale_price: v })} kb="numeric" />
+                  <Field label="Stock" value={String(editItem.stock || '')} onChange={(v: string) => setEditItem({ ...editItem, stock: v })} kb="numeric" />
+                  <Field label="Calories" value={String(editItem.calories || '')} onChange={(v: string) => setEditItem({ ...editItem, calories: v })} kb="numeric" />
+                  <Field label="Quality Grade (1-10)" value={String(editItem.quality_grade || '')} onChange={(v: string) => setEditItem({ ...editItem, quality_grade: v })} kb="numeric" />
+                  <Field label="Image URL" value={editItem.image_url} onChange={(v: string) => setEditItem({ ...editItem, image_url: v })} />
+                </>
+              )}
+              {editItem && tab === 'orders' && (
+                <>
+                  <Text style={styles.label}>Status</Text>
+                  <View style={[{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }]}>
+                    {['pending', 'accepted_by_vendor', 'dispatched', 'in_transit', 'delivered', 'cancelled', 'rejected'].map(s => (
+                      <TouchableOpacity key={s} style={[styles.roleChip, editItem.status === s && styles.roleChipActive]} onPress={() => setEditItem({ ...editItem, status: s })}>
+                        <Text style={[styles.roleChipTxt, editItem.status === s && { color: colors.primaryText }]}>{s}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                  <Field label="Admin Note" value={editItem.admin_note} onChange={(v: string) => setEditItem({ ...editItem, admin_note: v })} multi />
+                </>
+              )}
+              {editItem && tab === 'reviews' && (
+                <>
+                  <Field label="Rating (1-5)" value={String(editItem.rating)} onChange={(v: string) => setEditItem({ ...editItem, rating: v })} kb="numeric" />
+                  <Field label="Comment" value={editItem.comment} onChange={(v: string) => setEditItem({ ...editItem, comment: v })} multi />
+                </>
+              )}
+              {editItem && tab === 'partners' && (
+                <>
+                  <Text style={styles.label}>Status</Text>
+                  <View style={[{ flexDirection: 'row', gap: 6 }]}>
+                    {['pending', 'active', 'suspended'].map(s => (
+                      <TouchableOpacity key={s} style={[styles.roleChip, editItem.status === s && styles.roleChipActive]} onPress={() => setEditItem({ ...editItem, status: s })}>
+                        <Text style={[styles.roleChipTxt, editItem.status === s && { color: colors.primaryText }]}>{s}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                  <Field label="Commission %" value={String(editItem.commission_percent)} onChange={(v: string) => setEditItem({ ...editItem, commission_percent: v })} kb="numeric" />
+                  <Field label="Coverage Cities (comma-separated)" value={Array.isArray(editItem.coverage_cities) ? editItem.coverage_cities.join(', ') : editItem.coverage_cities} onChange={(v: string) => setEditItem({ ...editItem, coverage_cities: v })} />
+                  <Field label="Avg Delivery Time (min)" value={String(editItem.avg_delivery_time_minutes)} onChange={(v: string) => setEditItem({ ...editItem, avg_delivery_time_minutes: v })} kb="numeric" />
+                  <Field label="Rating (0-5)" value={String(editItem.rating)} onChange={(v: string) => setEditItem({ ...editItem, rating: v })} kb="numeric" />
+                </>
+              )}
+              {editItem && tab === 'ads' && (
+                <>
+                  <Field label="Title (EN)" value={editItem.title} onChange={(v: string) => setEditItem({ ...editItem, title: v })} />
+                  <Field label="Title (AR)" value={editItem.title_ar} onChange={(v: string) => setEditItem({ ...editItem, title_ar: v })} />
+                  <Field label="Image URL" value={editItem.image_url} onChange={(v: string) => setEditItem({ ...editItem, image_url: v })} />
+                  <Field label="Budget $" value={String(editItem.budget)} onChange={(v: string) => setEditItem({ ...editItem, budget: v })} kb="numeric" />
+                  <Text style={styles.label}>Status</Text>
+                  <View style={[{ flexDirection: 'row', gap: 6 }]}>
+                    {['active', 'paused'].map(s => (
+                      <TouchableOpacity key={s} style={[styles.roleChip, editItem.status === s && styles.roleChipActive]} onPress={() => setEditItem({ ...editItem, status: s })}>
+                        <Text style={[styles.roleChipTxt, editItem.status === s && { color: colors.primaryText }]}>{s}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                </>
+              )}
+            </ScrollView>
+            <TouchableOpacity testID="submit-form" style={[styles.saveBtn, { marginTop: 12 }]} onPress={submitForm}>
+              <Text style={styles.saveBtnTxt}>{lang === 'ar' ? 'حفظ' : 'Save'}</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
+
+// ---- Reusable Sub-Components ----
+const Row = ({ children }: any) => <View style={{ flexDirection: 'row', gap: 10 }}>{children}</View>;
 
 const Stat = ({ label, value, icon, hi }: any) => (
   <View style={[statStyle.s, hi && { backgroundColor: colors.primary }]}>
@@ -217,6 +558,41 @@ const Stat = ({ label, value, icon, hi }: any) => (
     <Text style={[statStyle.l, hi && { color: colors.primaryText }]}>{label}</Text>
   </View>
 );
+
+const ItemCard = ({ children }: any) => (
+  <View style={styles.itemCard}>{children}</View>
+);
+
+const ActionBtn = ({ icon, color, onPress }: any) => (
+  <TouchableOpacity testID={`action-${icon}`} style={[styles.actionBtn, { borderColor: color + '88' }]} onPress={onPress}>
+    <Ionicons name={icon} size={16} color={color} />
+  </TouchableOpacity>
+);
+
+const ActionBtns = ({ onEdit, onDelete }: any) => (
+  <View style={{ flexDirection: 'row', gap: 4 }}>
+    <ActionBtn icon="create-outline" color={colors.accent} onPress={onEdit} />
+    <ActionBtn icon="trash-outline" color={colors.danger} onPress={onDelete} />
+  </View>
+);
+
+const RoleBadge = ({ role }: any) => {
+  const colorMap: any = { admin: '#FF6B6B', vendor: '#E8B86C', customer: '#9FE870', delivery: '#7BBED8' };
+  const c = colorMap[role] || colors.text;
+  return (
+    <View style={[styles.roleBadge, { backgroundColor: c + '22', borderColor: c + '88' }]}>
+      <Text style={[styles.roleBadgeTxt, { color: c }]}>{role}</Text>
+    </View>
+  );
+};
+
+const Field = ({ label, value, onChange, kb, multi, secure, disabled }: any) => (
+  <View style={{ marginBottom: 8 }}>
+    <Text style={styles.label}>{label}</Text>
+    <TextInput style={[styles.input, multi && { minHeight: 70 }, disabled && { opacity: 0.5 }]} value={value || ''} onChangeText={onChange} keyboardType={kb || 'default'} multiline={multi} secureTextEntry={secure} editable={!disabled} placeholderTextColor={colors.textMuted} autoCapitalize="none" />
+  </View>
+);
+
 const statStyle = StyleSheet.create({
   s: { flex: 1, backgroundColor: colors.card, padding: space.md, borderRadius: radius.md, gap: 6 },
   v: { color: colors.text, fontSize: 24, fontWeight: '900' },
@@ -224,25 +600,33 @@ const statStyle = StyleSheet.create({
 });
 
 const styles = StyleSheet.create({
-  header: { justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: space.lg, paddingVertical: space.md },
-  iconBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: colors.card, alignItems: 'center', justifyContent: 'center' },
-  title: { color: colors.text, fontSize: 18, fontWeight: '800' },
-  tab: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: colors.card, paddingHorizontal: 14, paddingVertical: 8, borderRadius: radius.full },
-  tabActive: { backgroundColor: colors.primary },
+  tab: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: colors.card, paddingHorizontal: 12, paddingVertical: 7, borderRadius: radius.full, borderWidth: 1, borderColor: colors.border, height: 36 },
+  tabActive: { backgroundColor: colors.primary, borderColor: colors.primary },
   tabTxt: { color: colors.text, fontSize: 12, fontWeight: '700' },
-  grid: { gap: 10 },
-  row: { backgroundColor: colors.card, padding: space.md, borderRadius: radius.md, marginBottom: 8, gap: 4 },
-  rowName: { color: colors.text, fontWeight: '700', fontSize: 14 },
-  rowMeta: { color: colors.textDim, fontSize: 12, marginTop: 2 },
-  rowMsg: { color: colors.text, fontSize: 12, marginTop: 6, fontStyle: 'italic' },
-  commHero: { backgroundColor: colors.card, padding: space.md, borderRadius: radius.md, alignItems: 'center', gap: 8, borderWidth: 1, borderColor: colors.primary + '55' },
-  commHeroTxt: { color: colors.textDim, fontSize: 12, textAlign: 'center' },
-  lbl: { color: colors.textDim, fontSize: 12, marginTop: 4 },
-  input: { backgroundColor: colors.card, color: colors.text, padding: 12, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, fontSize: 14 },
-  saveBtn: { backgroundColor: colors.primary, padding: 14, borderRadius: radius.full, alignItems: 'center', marginTop: 8 },
-  saveBtnTxt: { color: colors.primaryText, fontWeight: '800', fontSize: 14 },
-  statusPill: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 },
-  statusPillTxt: { fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1 },
-  toggleBtn: { marginTop: 8, paddingHorizontal: 14, paddingVertical: 8, borderRadius: radius.full, backgroundColor: colors.cardHi, alignSelf: 'flex-start' },
-  toggleBtnTxt: { color: colors.text, fontSize: 12, fontWeight: '800' },
+  createBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: colors.primary, padding: 12, borderRadius: radius.full, marginBottom: 12 },
+  createTxt: { color: colors.primaryText, fontWeight: '900', fontSize: 13 },
+  itemCard: { backgroundColor: colors.card, padding: space.md, borderRadius: radius.md, marginBottom: 8, borderWidth: 1, borderColor: colors.border },
+  rowTop: { alignItems: 'flex-start' },
+  itemTitle: { color: colors.text, fontSize: 14, fontWeight: '800' },
+  itemMeta: { color: colors.textDim, fontSize: 11, marginTop: 2 },
+  itemDesc: { color: colors.text, fontSize: 12, marginTop: 6, fontStyle: 'italic' },
+  prodImg: { width: 50, height: 50, borderRadius: 8, backgroundColor: colors.cardHi },
+  actionBtn: { width: 32, height: 32, borderRadius: 10, borderWidth: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.bg },
+  statusPill: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
+  statusPillTxt: { fontSize: 9, fontWeight: '900', letterSpacing: 0.8, textTransform: 'uppercase' },
+  roleBadge: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, borderWidth: 1 },
+  roleBadgeTxt: { fontSize: 9, fontWeight: '900', letterSpacing: 0.8, textTransform: 'uppercase' },
+  label: { color: colors.textDim, fontSize: 11, marginTop: 4, marginBottom: 4 },
+  lblSection: { color: colors.text, fontSize: 14, fontWeight: '800', marginBottom: 4 },
+  input: { backgroundColor: colors.bg, color: colors.text, padding: 10, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, fontSize: 13 },
+  saveBtn: { backgroundColor: colors.primary, padding: 14, borderRadius: radius.full, alignItems: 'center' },
+  saveBtnTxt: { color: colors.primaryText, fontSize: 14, fontWeight: '900' },
+  modalBg: { flex: 1, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'center', padding: space.lg },
+  modalCard: { backgroundColor: colors.card, borderRadius: radius.lg, padding: space.lg, maxHeight: '85%' },
+  modalTitle: { color: colors.text, fontSize: 17, fontWeight: '900', textTransform: 'capitalize' },
+  roleChip: { paddingHorizontal: 12, paddingVertical: 7, backgroundColor: colors.bg, borderRadius: radius.full, borderWidth: 1, borderColor: colors.border },
+  roleChipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  roleChipTxt: { color: colors.text, fontSize: 11, fontWeight: '700' },
+  toggle: { padding: 10, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, alignItems: 'center', marginTop: 8 },
+  toggleTxt: { color: colors.text, fontWeight: '700' },
 });
