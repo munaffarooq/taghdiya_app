@@ -1,5 +1,6 @@
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.responses import FileResponse
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -1971,6 +1972,34 @@ async def root():
 
 app.include_router(api)
 app.add_middleware(CORSMiddleware, allow_credentials=True, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+# ============ STATIC REPORTS (Tech Stack PDF/Word/Excel/Image downloads) ============
+REPORTS_DIR = ROOT_DIR / "static_reports"
+
+@app.get("/api/reports/{filename}")
+async def download_report(filename: str):
+    """Download technology stack report file (docx/xlsx/png)."""
+    # Only allow known files
+    allowed = {
+        "tech-report.docx": "Tayyib_Technology_Report.docx",
+        "tech-report.xlsx": "Tayyib_Technology_Report.xlsx",
+        "tech-report.png": "Tayyib_Technology_Report.png",
+        "Tayyib_Technology_Report.docx": "Tayyib_Technology_Report.docx",
+        "Tayyib_Technology_Report.xlsx": "Tayyib_Technology_Report.xlsx",
+        "Tayyib_Technology_Report.png": "Tayyib_Technology_Report.png",
+    }
+    if filename not in allowed:
+        raise HTTPException(404, "Report not found")
+    fp = REPORTS_DIR / allowed[filename]
+    if not fp.exists():
+        raise HTTPException(404, "File missing on server")
+    mt = "application/octet-stream"
+    if filename.endswith(".docx"): mt = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    elif filename.endswith(".xlsx"): mt = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    elif filename.endswith(".png"):
+        # PNG → inline so it previews in browser
+        return FileResponse(str(fp), media_type="image/png")
+    return FileResponse(str(fp), media_type=mt, filename=allowed[filename])
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
