@@ -8,7 +8,7 @@ const translations: any = {
   en: {
     appName: 'Tayyib', appNameAr: 'الطيّب',
     tagline: 'Wholesome. Pure. Traceable.',
-    home: 'Home', marketplace: 'Marketplace', ai: 'AI Coach', cart: 'Cart', profile: 'Profile',
+    home: 'Home', marketplace: 'Public Page', ai: 'AI Coach', cart: 'Cart', profile: 'Profile',
     recipes: 'Recipes', recipe: 'Recipe',
     login: 'Login', register: 'Sign Up', logout: 'Logout', email: 'Email', password: 'Password',
     fullName: 'Full Name', phone: 'Phone', role: 'Account Type', customer: 'Customer', vendor: 'Vendor',
@@ -99,7 +99,7 @@ const translations: any = {
   ar: {
     appName: 'الطيّب', appNameAr: 'الطيّب',
     tagline: 'طعام طيّب. نقي. موثّق.',
-    home: 'الرئيسية', marketplace: 'السوق', ai: 'مدرب AI', cart: 'السلة', profile: 'حسابي',
+    home: 'الرئيسية', marketplace: 'الصفحة العامة', ai: 'مدرب AI', cart: 'السلة', profile: 'حسابي',
     recipes: 'الوصفات', recipe: 'وصفة',
     login: 'تسجيل الدخول', register: 'إنشاء حساب', logout: 'خروج', email: 'البريد الإلكتروني', password: 'كلمة المرور',
     fullName: 'الاسم الكامل', phone: 'الهاتف', role: 'نوع الحساب', customer: 'مستخدم', vendor: 'بائع',

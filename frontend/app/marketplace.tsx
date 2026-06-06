@@ -31,6 +31,7 @@ export default function Marketplace() {
   const [view, setView] = useState<View>((initView as View) || 'products');
   const [cat, setCat] = useState<string>(initType || '');
   const [search, setSearch] = useState<string>('');
+  const [nearMe, setNearMe] = useState<boolean>(false);
   const [products, setProducts] = useState<any[]>([]);
   const [vendors, setVendors] = useState<any[]>([]);
   const [vendorMap, setVendorMap] = useState<Record<string, any>>({});
@@ -66,14 +67,21 @@ export default function Marketplace() {
 
   useEffect(() => { load(); }, [cat, search]);
 
+  // Filter by "Near Me" (matching userCity)
+  const cityMatch = (s: string) => userCity && s && s.toLowerCase() === userCity.toLowerCase();
+  const filteredVendors = nearMe ? vendors.filter((v: any) => cityMatch(v.city)) : vendors;
+  const filteredProducts = nearMe
+    ? products.filter((p: any) => { const v = vendorMap[p.vendor_id]; return v && cityMatch(v.city); })
+    : products;
+
   // Sort vendors: prefer those in the user's city
   const sortedVendors = userCity
-    ? [...vendors].sort((a, b) => {
+    ? [...filteredVendors].sort((a, b) => {
         const aMatch = (a.city || '').toLowerCase() === userCity.toLowerCase() ? 0 : 1;
         const bMatch = (b.city || '').toLowerCase() === userCity.toLowerCase() ? 0 : 1;
         return aMatch - bMatch;
       })
-    : vendors;
+    : filteredVendors;
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
@@ -109,6 +117,21 @@ export default function Marketplace() {
         ) : null}
       </View>
 
+      {/* Near Me toggle */}
+      {userCity ? (
+        <View style={{ paddingHorizontal: space.lg, paddingTop: 8 }}>
+          <TouchableOpacity testID="near-me-toggle"
+            style={[styles.nearBtn, { flexDirection: isRTL ? 'row-reverse' : 'row' }, nearMe && styles.nearBtnActive]}
+            onPress={() => setNearMe(!nearMe)}>
+            <Ionicons name={nearMe ? "navigate-circle" : "navigate-circle-outline"} size={18} color={nearMe ? colors.primaryText : colors.primary} />
+            <Text style={[styles.nearBtnTxt, nearMe && { color: colors.primaryText }]}>
+              {lang === 'ar' ? `الأقرب لي${nearMe ? ` (${userCity})` : ''}` : `Near me${nearMe ? ` (${userCity})` : ''}`}
+            </Text>
+            {nearMe && <Ionicons name="checkmark-circle" size={16} color={colors.primaryText} />}
+          </TouchableOpacity>
+        </View>
+      ) : null}
+
       {/* Category chips */}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, maxHeight: 56 }}
         contentContainerStyle={{ paddingHorizontal: space.lg, gap: 8, paddingVertical: 8 }}>
@@ -129,13 +152,14 @@ export default function Marketplace() {
           {view === 'products' && (
             <>
               <Text style={styles.sectionTitle}>
-                {lang === 'ar' ? `كل المنتجات (${products.length})` : `All Products (${products.length})`}
+                {lang === 'ar' ? `كل المنتجات (${filteredProducts.length})` : `All Products (${filteredProducts.length})`}
+                {nearMe && userCity && <Text style={{ color: colors.primary }}>{lang === 'ar' ? ` • ${userCity}` : ` • ${userCity}`}</Text>}
               </Text>
-              {products.length === 0 ? (
-                <Text style={styles.empty}>{lang === 'ar' ? 'لا توجد منتجات في هذا التصنيف' : 'No products in this category'}</Text>
+              {filteredProducts.length === 0 ? (
+                <Text style={styles.empty}>{nearMe ? (lang === 'ar' ? `لا توجد منتجات في ${userCity}. جرب إيقاف فلتر "الأقرب لي"` : `No products in ${userCity}. Try disabling "Near me" filter`) : (lang === 'ar' ? 'لا توجد منتجات في هذا التصنيف' : 'No products in this category')}</Text>
               ) : (
                 <View style={styles.grid}>
-                  {products.map((p: any) => {
+                  {filteredProducts.map((p: any) => {
                     const v = vendorMap[p.vendor_id];
                     return (
                       <TouchableOpacity key={p.id} testID={`prod-${p.id}`} style={styles.prodCard}
@@ -232,6 +256,10 @@ const styles = StyleSheet.create({
   searchInput: { flex: 1, color: colors.text, fontSize: 14, paddingVertical: 6 },
   locBadge: { alignItems: 'center', gap: 3, backgroundColor: colors.primary + '22', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 10 },
   locTxt: { color: colors.primary, fontWeight: '800', fontSize: 10 },
+
+  nearBtn: { alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 11, backgroundColor: colors.card, borderRadius: radius.full, borderWidth: 1.5, borderColor: colors.primary + '88' },
+  nearBtnActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  nearBtnTxt: { color: colors.primary, fontSize: 13, fontWeight: '900' },
 
   chip: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 8, backgroundColor: colors.card, borderRadius: radius.full, borderWidth: 1, borderColor: colors.border, height: 36 },
   chipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
