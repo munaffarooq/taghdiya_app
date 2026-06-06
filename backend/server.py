@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, status
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, status, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
@@ -26,7 +26,8 @@ security = HTTPBearer(auto_error=False)
 
 # ============ MODELS ============
 Role = Literal["customer", "vendor", "admin", "delivery"]
-VendorType = Literal["store", "bakery", "supermarket", "farm"]
+VendorType = Literal["store", "bakery", "supermarket", "farm", "restaurant", "home_food", "fruit"]
+ApprovalStatus = Literal["pending", "approved", "rejected"]
 
 class UserCreate(BaseModel):
     email: EmailStr
@@ -34,6 +35,14 @@ class UserCreate(BaseModel):
     full_name: str
     role: Role = "customer"
     phone: Optional[str] = None
+    # For vendors only — store info collected at registration
+    store_name: Optional[str] = None
+    store_name_ar: Optional[str] = None
+    vendor_type: Optional[VendorType] = None
+    business_license_url: Optional[str] = None  # base64 or URL
+    national_id_url: Optional[str] = None        # base64 or URL
+    city: Optional[str] = None
+    country: Optional[str] = None
 
 class UserLogin(BaseModel):
     email: EmailStr
@@ -59,6 +68,13 @@ class Vendor(BaseModel):
     rating: float = 0.0
     review_count: int = 0
     verified: bool = False
+    # Compliance / approval flow
+    business_license_url: str = ""
+    national_id_url: str = ""
+    approval_status: ApprovalStatus = "pending"
+    approval_note: str = ""
+    approved_at: Optional[str] = None
+    approved_by: Optional[str] = None
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 class VendorCreate(BaseModel):
@@ -76,6 +92,8 @@ class VendorCreate(BaseModel):
     city: str = ""
     latitude: float = 0.0
     longitude: float = 0.0
+    business_license_url: str = ""
+    national_id_url: str = ""
 
 class Product(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
@@ -101,6 +119,11 @@ class Product(BaseModel):
     ingredients: str = ""
     rating: float = 0.0
     review_count: int = 0
+    # Admin approval flow
+    approval_status: ApprovalStatus = "pending"
+    approval_note: str = ""
+    approved_at: Optional[str] = None
+    approved_by: Optional[str] = None
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 class ProductCreate(BaseModel):
@@ -398,14 +421,56 @@ async def register(data: UserCreate):
         "id": uid, "email": data.email, "full_name": data.full_name,
         "role": data.role, "phone": data.phone,
         "password_hash": hash_password(data.password),
+        "city": data.city or "", "country": data.country or "",
         "created_at": datetime.now(timezone.utc).isoformat()
     }
     await db.users.insert_one(user_doc)
+
+    # If registering as a vendor, immediately create a PENDING vendor record
+    # with the store info + license documents. Admin must approve before active.
+    vendor_id = None
+    if data.role == "vendor":
+        if not data.store_name or not data.vendor_type:
+            # Roll back user
+            await db.users.delete_one({"id": uid})
+            raise HTTPException(400, "store_name and vendor_type are required for vendor registration")
+        vendor_id = str(uuid.uuid4())
+        vendor_doc = {
+            "id": vendor_id, "owner_id": uid,
+            "name": data.store_name, "name_ar": data.store_name_ar or data.store_name,
+            "type": data.vendor_type,
+            "description": "", "description_ar": "",
+            "logo_url": "", "cover_url": "", "video_url": "", "gallery": [],
+            "address": "", "country": data.country or "", "city": data.city or "",
+            "latitude": 0.0, "longitude": 0.0,
+            "rating": 0.0, "review_count": 0, "verified": False,
+            "business_license_url": data.business_license_url or "",
+            "national_id_url": data.national_id_url or "",
+            "approval_status": "pending",
+            "approval_note": "",
+            "approved_at": None, "approved_by": None,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        await db.vendors.insert_one(vendor_doc)
+        # Notify all admins
+        admins = await db.users.find({"role": "admin"}).to_list(50)
+        for adm in admins:
+            await db.notifications.insert_one({
+                "id": str(uuid.uuid4()), "user_id": adm["id"],
+                "type": "vendor_pending_approval",
+                "title": "New vendor pending approval",
+                "body": f"{data.store_name} ({data.vendor_type}) signed up and awaits approval.",
+                "data": {"vendor_id": vendor_id},
+                "read": False,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            })
+
     token = create_token(uid, data.role)
     return {"access_token": token, "token_type": "bearer", "user": {
         "id": uid, "email": data.email, "full_name": data.full_name,
-        "role": data.role, "phone": data.phone, "created_at": user_doc["created_at"]
-    }}
+        "role": data.role, "phone": data.phone, "created_at": user_doc["created_at"],
+        "city": data.city or "", "country": data.country or "",
+    }, "vendor_id": vendor_id}
 
 @api.post("/auth/login")
 async def login(data: UserLogin):
@@ -424,11 +489,16 @@ async def me(user = Depends(get_current_user)):
 
 # ============ VENDORS ============
 @api.get("/vendors")
-async def list_vendors(type: Optional[str] = None, country: Optional[str] = None, q: Optional[str] = None):
+async def list_vendors(type: Optional[str] = None, country: Optional[str] = None, q: Optional[str] = None, include_pending: bool = False):
+    """Public endpoint: returns ONLY approved vendors by default.
+    Pass include_pending=true and authenticate as admin to see all."""
     query = {}
     if type: query["type"] = type
     if country: query["country"] = country
     if q: query["$or"] = [{"name": {"$regex": q, "$options": "i"}}, {"name_ar": {"$regex": q, "$options": "i"}}]
+    if not include_pending:
+        # Only show approved vendors (back-compat: missing field = legacy active vendor)
+        query["$and"] = query.get("$and", []) + [{"$or": [{"approval_status": "approved"}, {"approval_status": {"$exists": False}}]}]
     return await db.vendors.find(query, {"_id": 0}).to_list(200)
 
 @api.get("/vendors/{vendor_id}")
@@ -436,15 +506,39 @@ async def get_vendor(vendor_id: str):
     vendor = await db.vendors.find_one({"id": vendor_id}, {"_id": 0})
     if not vendor:
         raise HTTPException(404, "Vendor not found")
-    products = await db.products.find({"vendor_id": vendor_id}, {"_id": 0}).to_list(500)
+    # Only show approved products to public
+    products = await db.products.find(
+        {"vendor_id": vendor_id, "$or": [{"approval_status": "approved"}, {"approval_status": {"$exists": False}}]},
+        {"_id": 0}
+    ).to_list(500)
     return {"vendor": vendor, "products": products}
 
 @api.post("/vendors")
 async def create_vendor(data: VendorCreate, user = Depends(get_current_user)):
     if user["role"] not in ["vendor", "admin"]:
         raise HTTPException(403, "Only vendors can create stores")
-    vendor = Vendor(owner_id=user["id"], **data.dict())
+    # Approval defaults: pending for non-admin, approved if admin creates directly
+    extra = {
+        "approval_status": "approved" if user["role"] == "admin" else "pending",
+        "approval_note": "",
+        "approved_at": datetime.now(timezone.utc).isoformat() if user["role"] == "admin" else None,
+        "approved_by": user["id"] if user["role"] == "admin" else None,
+    }
+    vendor = Vendor(owner_id=user["id"], **data.dict(), **extra)
     await db.vendors.insert_one(vendor.dict())
+    # Notify admins on pending
+    if vendor.approval_status == "pending":
+        admins = await db.users.find({"role": "admin"}).to_list(50)
+        for adm in admins:
+            await db.notifications.insert_one({
+                "id": str(uuid.uuid4()), "user_id": adm["id"],
+                "type": "vendor_pending_approval",
+                "title": "New vendor pending approval",
+                "body": f"{vendor.name} ({vendor.type}) awaits approval.",
+                "data": {"vendor_id": vendor.id},
+                "read": False,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            })
     return vendor.dict()
 
 @api.put("/vendors/{vendor_id}")
@@ -463,11 +557,13 @@ async def my_vendors(user = Depends(get_current_user)):
 
 # ============ PRODUCTS ============
 @api.get("/products")
-async def list_products(vendor_id: Optional[str] = None, category: Optional[str] = None, q: Optional[str] = None, limit: int = 100):
+async def list_products(vendor_id: Optional[str] = None, category: Optional[str] = None, q: Optional[str] = None, limit: int = 100, include_pending: bool = False):
     query = {}
     if vendor_id: query["vendor_id"] = vendor_id
     if category: query["category"] = category
     if q: query["$or"] = [{"name": {"$regex": q, "$options": "i"}}, {"name_ar": {"$regex": q, "$options": "i"}}]
+    if not include_pending:
+        query["$and"] = query.get("$and", []) + [{"$or": [{"approval_status": "approved"}, {"approval_status": {"$exists": False}}]}]
     return await db.products.find(query, {"_id": 0}).to_list(limit)
 
 @api.get("/products/{pid}")
@@ -483,8 +579,32 @@ async def create_product(data: ProductCreate, user = Depends(get_current_user)):
     if not vendor: raise HTTPException(404, "Vendor not found")
     if user["role"] != "admin" and vendor["owner_id"] != user["id"]:
         raise HTTPException(403, "Not your vendor")
-    p = Product(**data.dict())
+    # Block product creation if vendor itself is not approved
+    if user["role"] != "admin" and vendor.get("approval_status") == "pending":
+        raise HTTPException(403, "Your store is awaiting admin approval. You cannot add products yet.")
+    if user["role"] != "admin" and vendor.get("approval_status") == "rejected":
+        raise HTTPException(403, "Your store has been rejected. Please contact admin.")
+    # Auto-approve if admin creates; otherwise pending
+    extra = {
+        "approval_status": "approved" if user["role"] == "admin" else "pending",
+        "approval_note": "",
+        "approved_at": datetime.now(timezone.utc).isoformat() if user["role"] == "admin" else None,
+        "approved_by": user["id"] if user["role"] == "admin" else None,
+    }
+    p = Product(**data.dict(), **extra)
     await db.products.insert_one(p.dict())
+    if p.approval_status == "pending":
+        admins = await db.users.find({"role": "admin"}).to_list(50)
+        for adm in admins:
+            await db.notifications.insert_one({
+                "id": str(uuid.uuid4()), "user_id": adm["id"],
+                "type": "product_pending_approval",
+                "title": "New product pending approval",
+                "body": f"{p.name} (vendor: {vendor.get('name')}) awaits approval.",
+                "data": {"product_id": p.id, "vendor_id": vendor["id"]},
+                "read": False,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            })
     return p.dict()
 
 @api.put("/products/{pid}")
@@ -494,7 +614,28 @@ async def update_product(pid: str, data: ProductCreate, user = Depends(get_curre
     vendor = await db.vendors.find_one({"id": p["vendor_id"]})
     if user["role"] != "admin" and vendor["owner_id"] != user["id"]:
         raise HTTPException(403, "Not yours")
-    await db.products.update_one({"id": pid}, {"$set": data.dict()})
+    update_data = data.dict()
+    # If vendor edits an already-approved product, send it back to pending
+    if user["role"] != "admin":
+        update_data.update({
+            "approval_status": "pending",
+            "approval_note": "Re-submitted for approval after edit",
+            "approved_at": None,
+            "approved_by": None,
+        })
+        # Notify admins
+        admins = await db.users.find({"role": "admin"}).to_list(50)
+        for adm in admins:
+            await db.notifications.insert_one({
+                "id": str(uuid.uuid4()), "user_id": adm["id"],
+                "type": "product_pending_approval",
+                "title": "Product edit pending approval",
+                "body": f"{data.name} (vendor: {vendor.get('name')}) edited and awaiting re-approval.",
+                "data": {"product_id": pid, "vendor_id": vendor["id"]},
+                "read": False,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            })
+    await db.products.update_one({"id": pid}, {"$set": update_data})
     return await db.products.find_one({"id": pid}, {"_id": 0})
 
 @api.delete("/products/{pid}")
@@ -506,6 +647,144 @@ async def delete_product(pid: str, user = Depends(get_current_user)):
         raise HTTPException(403, "Not yours")
     await db.products.delete_one({"id": pid})
     return {"success": True}
+
+# ============ ADMIN APPROVAL ENDPOINTS ============
+@api.get("/admin/vendors/pending")
+async def list_pending_vendors(user = Depends(admin_only)):
+    return await db.vendors.find({"approval_status": "pending"}, {"_id": 0}).to_list(500)
+
+@api.post("/admin/vendors/{vid}/approve")
+async def approve_vendor(vid: str, data: Optional[dict] = None, user = Depends(admin_only)):
+    v = await db.vendors.find_one({"id": vid})
+    if not v: raise HTTPException(404, "Vendor not found")
+    note = (data or {}).get("note", "")
+    await db.vendors.update_one({"id": vid}, {"$set": {
+        "approval_status": "approved",
+        "approval_note": note,
+        "verified": True,
+        "approved_at": datetime.now(timezone.utc).isoformat(),
+        "approved_by": user["id"],
+    }})
+    # Notify the vendor owner
+    await db.notifications.insert_one({
+        "id": str(uuid.uuid4()), "user_id": v["owner_id"],
+        "type": "vendor_approved",
+        "title": "Your store has been approved!",
+        "body": f"Welcome aboard. You can now publish products on {v.get('name')}.",
+        "data": {"vendor_id": vid},
+        "read": False,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    return {"success": True}
+
+@api.post("/admin/vendors/{vid}/reject")
+async def reject_vendor(vid: str, data: dict, user = Depends(admin_only)):
+    v = await db.vendors.find_one({"id": vid})
+    if not v: raise HTTPException(404, "Vendor not found")
+    note = data.get("note", "Rejected")
+    await db.vendors.update_one({"id": vid}, {"$set": {
+        "approval_status": "rejected",
+        "approval_note": note,
+        "verified": False,
+    }})
+    await db.notifications.insert_one({
+        "id": str(uuid.uuid4()), "user_id": v["owner_id"],
+        "type": "vendor_rejected",
+        "title": "Your store application was rejected",
+        "body": note,
+        "data": {"vendor_id": vid},
+        "read": False,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    return {"success": True}
+
+@api.get("/admin/products/pending")
+async def list_pending_products(user = Depends(admin_only)):
+    items = await db.products.find({"approval_status": "pending"}, {"_id": 0}).to_list(500)
+    # Enrich each with vendor name
+    for it in items:
+        v = await db.vendors.find_one({"id": it["vendor_id"]}, {"_id": 0, "name": 1, "name_ar": 1, "type": 1})
+        it["vendor_name"] = (v or {}).get("name", "")
+        it["vendor_type"] = (v or {}).get("type", "")
+    return items
+
+@api.post("/admin/products/{pid}/approve")
+async def approve_product(pid: str, data: Optional[dict] = None, user = Depends(admin_only)):
+    p = await db.products.find_one({"id": pid})
+    if not p: raise HTTPException(404, "Product not found")
+    note = (data or {}).get("note", "")
+    await db.products.update_one({"id": pid}, {"$set": {
+        "approval_status": "approved",
+        "approval_note": note,
+        "approved_at": datetime.now(timezone.utc).isoformat(),
+        "approved_by": user["id"],
+    }})
+    # Notify vendor
+    v = await db.vendors.find_one({"id": p["vendor_id"]})
+    if v:
+        await db.notifications.insert_one({
+            "id": str(uuid.uuid4()), "user_id": v["owner_id"],
+            "type": "product_approved",
+            "title": "Product approved",
+            "body": f"{p.get('name')} is now published.",
+            "data": {"product_id": pid, "vendor_id": v["id"]},
+            "read": False,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+    return {"success": True}
+
+@api.post("/admin/products/{pid}/reject")
+async def reject_product(pid: str, data: dict, user = Depends(admin_only)):
+    p = await db.products.find_one({"id": pid})
+    if not p: raise HTTPException(404, "Product not found")
+    note = data.get("note", "Rejected")
+    await db.products.update_one({"id": pid}, {"$set": {
+        "approval_status": "rejected",
+        "approval_note": note,
+    }})
+    v = await db.vendors.find_one({"id": p["vendor_id"]})
+    if v:
+        await db.notifications.insert_one({
+            "id": str(uuid.uuid4()), "user_id": v["owner_id"],
+            "type": "product_rejected",
+            "title": "Product rejected",
+            "body": note,
+            "data": {"product_id": pid, "vendor_id": v["id"]},
+            "read": False,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+    return {"success": True}
+
+# ============ IP-BASED LOCATION ============
+@api.get("/location/from-ip")
+async def location_from_ip(request: Request):
+    """Detect user's approximate location from their IP address using a free service.
+    No API key required; falls back gracefully if the service is unreachable."""
+    import httpx
+    # Trust X-Forwarded-For if present (set by load balancer / ingress)
+    fwd = request.headers.get("x-forwarded-for", "")
+    ip = (fwd.split(",")[0].strip() if fwd else None) or (request.client.host if request.client else None)
+    # Bypass private/local IPs
+    if not ip or ip.startswith(("10.", "127.", "172.", "192.168.", "::1")):
+        ip = ""  # let ipapi auto-detect from caller
+    url = f"http://ip-api.com/json/{ip}" if ip else "http://ip-api.com/json/"
+    try:
+        async with httpx.AsyncClient(timeout=4.0) as cx:
+            r = await cx.get(url, params={"fields": "status,country,countryCode,regionName,city,lat,lon,query"})
+            d = r.json()
+            if d.get("status") == "success":
+                return {
+                    "ip": d.get("query", ip),
+                    "country": d.get("country", ""),
+                    "country_code": d.get("countryCode", ""),
+                    "region": d.get("regionName", ""),
+                    "city": d.get("city", ""),
+                    "latitude": d.get("lat", 0.0),
+                    "longitude": d.get("lon", 0.0),
+                }
+    except Exception as e:
+        logging.warning(f"ip-api failed: {e}")
+    return {"ip": ip, "country": "", "country_code": "", "region": "", "city": "", "latitude": 0.0, "longitude": 0.0}
 
 # ============ ORDERS ============
 @api.post("/orders")

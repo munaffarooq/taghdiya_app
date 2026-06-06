@@ -9,7 +9,7 @@ import { useAuthGuard } from '../src/useAuthGuard';
 import { colors, radius, space } from '../src/theme';
 import AppHeader from '../components/AppHeader';
 
-type Tab = 'overview' | 'users' | 'vendors' | 'products' | 'orders' | 'reviews' | 'ads' | 'partners' | 'plans' | 'commission' | 'contact' | 'banking';
+type Tab = 'overview' | 'users' | 'vendors' | 'pending-vendors' | 'products' | 'pending-products' | 'orders' | 'reviews' | 'ads' | 'partners' | 'plans' | 'commission' | 'contact' | 'banking';
 
 export default function Admin() {
   const router = useRouter();
@@ -37,8 +37,10 @@ export default function Admin() {
     try {
       let path = '';
       if (tab === 'users') path = '/admin/users';
-      else if (tab === 'vendors') path = '/vendors';
-      else if (tab === 'products') path = '/products';
+      else if (tab === 'vendors') path = '/vendors?include_pending=true';
+      else if (tab === 'pending-vendors') path = '/admin/vendors/pending';
+      else if (tab === 'products') path = '/products?include_pending=true';
+      else if (tab === 'pending-products') path = '/admin/products/pending';
       else if (tab === 'orders') path = '/admin/orders';
       else if (tab === 'reviews') path = '/reviews';
       else if (tab === 'plans') path = '/vendor-plans';
@@ -189,10 +191,40 @@ export default function Admin() {
     } catch (e: any) { Alert.alert('Error', e.message); }
   };
 
+  // ---- APPROVAL ACTIONS ----
+  const approveVendor = async (vid: string) => {
+    try { await api(`/admin/vendors/${vid}/approve`, { method: 'POST', body: { note: '' }}); reload(); Alert.alert(lang === 'ar' ? 'تمت الموافقة' : 'Approved'); }
+    catch (e: any) { Alert.alert('Error', e.message); }
+  };
+  const rejectVendor = async (vid: string) => {
+    const note = lang === 'ar' ? 'تم الرفض من قِبَل الأدمن' : 'Rejected by admin';
+    Alert.alert(lang === 'ar' ? 'تأكيد الرفض' : 'Confirm Reject', '',
+      [{ text: lang === 'ar' ? 'إلغاء' : 'Cancel', style: 'cancel' },
+       { text: lang === 'ar' ? 'رفض' : 'Reject', style: 'destructive', onPress: async () => {
+        try { await api(`/admin/vendors/${vid}/reject`, { method: 'POST', body: { note }}); reload(); }
+        catch (e: any) { Alert.alert('Error', e.message); }
+      }}]);
+  };
+  const approveProduct = async (pid: string) => {
+    try { await api(`/admin/products/${pid}/approve`, { method: 'POST', body: { note: '' }}); reload(); Alert.alert(lang === 'ar' ? 'تمت الموافقة' : 'Approved'); }
+    catch (e: any) { Alert.alert('Error', e.message); }
+  };
+  const rejectProduct = async (pid: string) => {
+    const note = lang === 'ar' ? 'تم الرفض من قِبَل الأدمن' : 'Rejected by admin';
+    Alert.alert(lang === 'ar' ? 'تأكيد الرفض' : 'Confirm Reject', '',
+      [{ text: lang === 'ar' ? 'إلغاء' : 'Cancel', style: 'cancel' },
+       { text: lang === 'ar' ? 'رفض' : 'Reject', style: 'destructive', onPress: async () => {
+        try { await api(`/admin/products/${pid}/reject`, { method: 'POST', body: { note }}); reload(); }
+        catch (e: any) { Alert.alert('Error', e.message); }
+      }}]);
+  };
+
   if (!user || user.role !== 'admin') return null;
 
   const TABS = [
     { k: 'overview', l: lang === 'ar' ? 'نظرة عامة' : 'Overview', i: 'stats-chart' },
+    { k: 'pending-vendors', l: lang === 'ar' ? '⏳ موردون قيد الموافقة' : '⏳ Pending Vendors', i: 'time' },
+    { k: 'pending-products', l: lang === 'ar' ? '⏳ منتجات قيد الموافقة' : '⏳ Pending Products', i: 'time' },
     { k: 'users', l: lang === 'ar' ? 'مستخدمون' : 'Users', i: 'people' },
     { k: 'vendors', l: lang === 'ar' ? 'بائعون' : 'Vendors', i: 'storefront' },
     { k: 'products', l: lang === 'ar' ? 'منتجات' : 'Products', i: 'cube' },
@@ -273,8 +305,89 @@ export default function Admin() {
                 <Text style={styles.itemTitle}>{lang === 'ar' && v.name_ar ? v.name_ar : v.name} {v.verified && <Ionicons name="checkmark-circle" size={14} color={colors.primary} />}</Text>
                 <Text style={styles.itemMeta}>{v.type} • {v.city}, {v.country}</Text>
                 <Text style={styles.itemMeta}>⭐ {v.rating?.toFixed(1) || '—'} ({v.review_count || 0})</Text>
+                {v.approval_status && v.approval_status !== 'approved' && (
+                  <View style={[styles.statusPill, { backgroundColor: v.approval_status === 'pending' ? colors.accent + '33' : '#D87B7B33', marginTop: 4, alignSelf: 'flex-start' }]}>
+                    <Text style={[styles.statusPillTxt, { color: v.approval_status === 'pending' ? colors.accent : '#D87B7B' }]}>{v.approval_status}</Text>
+                  </View>
+                )}
               </View>
               <ActionBtns onEdit={() => openEdit(v)} onDelete={() => confirmDelete(v.name, () => deleteItem(v))} />
+            </View>
+          </ItemCard>
+        ))}
+
+        {/* ============ PENDING VENDORS ============ */}
+        {tab === 'pending-vendors' && data.length === 0 && !loading && (
+          <Text style={{ color: colors.textDim, textAlign: 'center', padding: 40 }}>{lang === 'ar' ? '✅ لا توجد موردين قيد الانتظار' : '✅ No pending vendors'}</Text>
+        )}
+        {tab === 'pending-vendors' && data.map((v: any) => (
+          <ItemCard key={v.id}>
+            <View>
+              <View style={[{ flexDirection: 'row', alignItems: 'center', gap: 10 }]}>
+                <View style={[styles.dashIcon || { width: 44, height: 44, borderRadius: 12, backgroundColor: colors.accent + '22', alignItems: 'center', justifyContent: 'center' }]}>
+                  <Ionicons name="storefront" size={22} color={colors.accent} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.itemTitle}>{lang === 'ar' && v.name_ar ? v.name_ar : v.name}</Text>
+                  <Text style={styles.itemMeta}>{v.type} • {v.city || '-'}, {v.country || '-'}</Text>
+                  <Text style={[styles.itemMeta, { color: colors.accent, fontWeight: '900' }]}>⏳ {lang === 'ar' ? 'في انتظار الموافقة' : 'Awaiting approval'}</Text>
+                </View>
+              </View>
+
+              {(v.business_license_url || v.national_id_url) && (
+                <View style={[{ flexDirection: 'row', gap: 8, marginTop: 10 }]}>
+                  {v.business_license_url ? (
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: colors.textDim, fontSize: 10, marginBottom: 4, fontWeight: '700' }}>{lang === 'ar' ? 'الرخصة التجارية' : 'Business License'}</Text>
+                      <Image source={{ uri: v.business_license_url }} style={{ width: '100%', height: 110, borderRadius: 8, backgroundColor: colors.bg }} />
+                    </View>
+                  ) : <View style={{ flex: 1 }}><Text style={{ color: '#D87B7B', fontSize: 11, fontWeight: '700' }}>❌ {lang === 'ar' ? 'لا توجد رخصة' : 'No license'}</Text></View>}
+                  {v.national_id_url ? (
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: colors.textDim, fontSize: 10, marginBottom: 4, fontWeight: '700' }}>{lang === 'ar' ? 'البطاقة الشخصية' : 'National ID'}</Text>
+                      <Image source={{ uri: v.national_id_url }} style={{ width: '100%', height: 110, borderRadius: 8, backgroundColor: colors.bg }} />
+                    </View>
+                  ) : <View style={{ flex: 1 }}><Text style={{ color: '#D87B7B', fontSize: 11, fontWeight: '700' }}>❌ {lang === 'ar' ? 'لا توجد هوية' : 'No ID'}</Text></View>}
+                </View>
+              )}
+
+              <View style={[{ flexDirection: 'row', gap: 8, marginTop: 12 }]}>
+                <TouchableOpacity testID={`approve-${v.id}`} style={[{ flex: 1, backgroundColor: colors.primary, padding: 10, borderRadius: 10, alignItems: 'center' }]} onPress={() => approveVendor(v.id)}>
+                  <Text style={{ color: colors.primaryText, fontWeight: '900' }}>✓ {lang === 'ar' ? 'موافقة' : 'Approve'}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity testID={`reject-${v.id}`} style={[{ flex: 1, backgroundColor: '#D87B7B', padding: 10, borderRadius: 10, alignItems: 'center' }]} onPress={() => rejectVendor(v.id)}>
+                  <Text style={{ color: '#fff', fontWeight: '900' }}>✗ {lang === 'ar' ? 'رفض' : 'Reject'}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={[{ backgroundColor: colors.card, paddingHorizontal: 12, borderRadius: 10, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.border }]} onPress={() => router.push(`/vendor/${v.id}` as any)}>
+                  <Ionicons name="open-outline" size={18} color={colors.text} />
+                </TouchableOpacity>
+              </View>
+            </View>
+          </ItemCard>
+        ))}
+
+        {/* ============ PENDING PRODUCTS ============ */}
+        {tab === 'pending-products' && data.length === 0 && !loading && (
+          <Text style={{ color: colors.textDim, textAlign: 'center', padding: 40 }}>{lang === 'ar' ? '✅ لا توجد منتجات قيد الانتظار' : '✅ No pending products'}</Text>
+        )}
+        {tab === 'pending-products' && data.map((p: any) => (
+          <ItemCard key={p.id}>
+            <View style={[{ flexDirection: 'row', gap: 10 }]}>
+              {p.image_url ? <Image source={{ uri: p.image_url }} style={styles.prodImg} /> : <View style={[styles.prodImg, { alignItems: 'center', justifyContent: 'center' }]}><Ionicons name="image" size={20} color={colors.textDim} /></View>}
+              <View style={{ flex: 1 }}>
+                <Text style={styles.itemTitle}>{lang === 'ar' && p.name_ar ? p.name_ar : p.name}</Text>
+                <Text style={styles.itemMeta}>${p.retail_price} • Stock: {p.stock}</Text>
+                <Text style={styles.itemMeta}>🏪 {p.vendor_name || p.vendor_id}</Text>
+                <Text style={[styles.itemMeta, { color: colors.accent, fontWeight: '900' }]}>⏳ {lang === 'ar' ? 'في انتظار الموافقة' : 'Awaiting approval'}</Text>
+              </View>
+            </View>
+            <View style={[{ flexDirection: 'row', gap: 8, marginTop: 12 }]}>
+              <TouchableOpacity testID={`approve-p-${p.id}`} style={[{ flex: 1, backgroundColor: colors.primary, padding: 10, borderRadius: 10, alignItems: 'center' }]} onPress={() => approveProduct(p.id)}>
+                <Text style={{ color: colors.primaryText, fontWeight: '900' }}>✓ {lang === 'ar' ? 'موافقة' : 'Approve'}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity testID={`reject-p-${p.id}`} style={[{ flex: 1, backgroundColor: '#D87B7B', padding: 10, borderRadius: 10, alignItems: 'center' }]} onPress={() => rejectProduct(p.id)}>
+                <Text style={{ color: '#fff', fontWeight: '900' }}>✗ {lang === 'ar' ? 'رفض' : 'Reject'}</Text>
+              </TouchableOpacity>
             </View>
           </ItemCard>
         ))}

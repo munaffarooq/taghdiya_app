@@ -1,21 +1,15 @@
-# Test Credentials
+# Test Credentials — Tayyib Platform
 
-## Demo Accounts (seeded automatically on backend startup)
+## Standard accounts (seeded automatically)
+- **Admin**:    admin@tayyib.com / Admin@2026
+- **Vendor**:   vendor@tayyib.com / Vendor@2026
+- **Customer**: customer@tayyib.com / Customer@2026
+- **Delivery**: delivery@tayyib.com / Delivery@2026
 
-### Admin
-- Email: `admin@tayyib.com`
-- Password: `Admin@2026`
+## Newly created via vendor flow test
+- newvendor1@test.com / Pass@2026 (Happy Bakery — APPROVED)
 
-### Vendor
-- Email: `vendor@tayyib.com`
-- Password: `Vendor@2026`
-
-### Customer
-- Email: `customer@tayyib.com`
-- Password: `Customer@2026`
-
-### Delivery Driver
-- Email: `delivery@tayyib.com`
-- Password: `Delivery@2026`
-
-All seeded via POST /api/seed (idempotent — auto-runs at startup if DB empty).
+## Notes
+- Vendors created via /auth/register start as **pending** and require admin approval.
+- Admin can view pending vendors at `/admin → ⏳ Pending Vendors` tab.
+- Products auto-pending; admin approves via `⏳ Pending Products` tab.
