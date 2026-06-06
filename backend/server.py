@@ -502,15 +502,29 @@ async def list_vendors(type: Optional[str] = None, country: Optional[str] = None
     return await db.vendors.find(query, {"_id": 0}).to_list(200)
 
 @api.get("/vendors/{vendor_id}")
-async def get_vendor(vendor_id: str):
+async def get_vendor(vendor_id: str, credentials: HTTPAuthorizationCredentials = Depends(security)):
     vendor = await db.vendors.find_one({"id": vendor_id}, {"_id": 0})
     if not vendor:
         raise HTTPException(404, "Vendor not found")
-    # Only show approved products to public
-    products = await db.products.find(
-        {"vendor_id": vendor_id, "$or": [{"approval_status": "approved"}, {"approval_status": {"$exists": False}}]},
-        {"_id": 0}
-    ).to_list(500)
+    # Determine viewer role (if any)
+    viewer_role = None
+    viewer_id = None
+    if credentials:
+        try:
+            payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=[JWT_ALG])
+            viewer_role = payload.get("role")
+            viewer_id = payload.get("sub")
+        except Exception:
+            pass
+    # Strip sensitive documents unless viewer is admin or the owner
+    if viewer_role != "admin" and viewer_id != vendor.get("owner_id"):
+        vendor.pop("business_license_url", None)
+        vendor.pop("national_id_url", None)
+    # Products: hide pending unless admin/owner
+    pquery: dict = {"vendor_id": vendor_id}
+    if viewer_role != "admin" and viewer_id != vendor.get("owner_id"):
+        pquery["$or"] = [{"approval_status": "approved"}, {"approval_status": {"$exists": False}}]
+    products = await db.products.find(pquery, {"_id": 0}).to_list(500)
     return {"vendor": vendor, "products": products}
 
 @api.post("/vendors")
@@ -1023,6 +1037,27 @@ async def featured_ads(placement: str = "home_featured"):
         "expires_at": {"$gte": now}
     }, {"_id": 0}).sort("priority", -1).limit(10).to_list(10)
     return ads
+
+@api.get("/ads/packages")
+async def ad_packages():
+    """Available sponsored ad packages (price tiers) the vendor can purchase."""
+    return {
+        "currency": "USD",
+        "packages": [
+            {"id": "starter", "name_en": "Starter", "name_ar": "البداية",
+             "price": 5, "target_reach": 500, "duration_days": 14,
+             "badge_en": "Best for testing", "badge_ar": "للتجربة"},
+            {"id": "standard", "name_en": "Standard", "name_ar": "قياسي",
+             "price": 10, "target_reach": 1000, "duration_days": 14,
+             "badge_en": "Most popular", "badge_ar": "الأكثر طلباً"},
+            {"id": "growth", "name_en": "Growth", "name_ar": "نمو",
+             "price": 25, "target_reach": 3000, "duration_days": 30,
+             "badge_en": "1 month reach", "badge_ar": "شهر كامل"},
+            {"id": "pro", "name_en": "Pro", "name_ar": "احترافي",
+             "price": 50, "target_reach": 7000, "duration_days": 30,
+             "badge_en": "Maximum visibility", "badge_ar": "أقصى انتشار"},
+        ]
+    }
 
 @api.post("/ads")
 async def create_ad(data: SponsoredAdCreate, user = Depends(get_current_user)):

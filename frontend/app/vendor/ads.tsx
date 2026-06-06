@@ -17,12 +17,13 @@ export default function VendorAds() {
   const guard = useAuthGuard({ roles: ['vendor', 'admin'] });
   const [ads, setAds] = useState<any[]>([]);
   const [vendors, setVendors] = useState<any[]>([]);
+  const [packages, setPackages] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [form, setForm] = useState({
     title: '', title_ar: '', image_url: '', vendor_id: '',
-    budget: '50', duration_days: '7', placement: 'home_featured'
+    budget: '5', duration_days: '14', placement: 'home_featured', selected_pkg: 'starter'
   });
 
   const load = async () => {
@@ -35,6 +36,10 @@ export default function VendorAds() {
       if (vs.length > 0 && !form.vendor_id) setForm(f => ({ ...f, vendor_id: vs[0].id }));
       const r2 = await fetch(`${API}/api/ads/my`, { headers: { Authorization: `Bearer ${token}` } });
       setAds(await r2.json());
+      // Load packages once
+      const r3 = await fetch(`${API}/api/ads/packages`);
+      const pj = await r3.json();
+      setPackages(pj.packages || []);
     } catch {}
     setLoading(false);
   };
@@ -135,6 +140,35 @@ export default function VendorAds() {
             <View style={{ width: 38 }} />
           </View>
           <ScrollView contentContainerStyle={{ padding: space.lg, gap: 12 }}>
+            {/* PACKAGES SELECTOR */}
+            {packages.length > 0 && (
+              <View>
+                <Text style={[styles.label, { fontWeight: '900', fontSize: 13, color: colors.text }]}>{lang === 'ar' ? '🎯 اختر باقة الإعلان' : '🎯 Choose Ad Package'}</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ gap: 10, paddingVertical: 8 }}>
+                  {packages.map((pkg: any) => {
+                    const selected = form.selected_pkg === pkg.id;
+                    return (
+                      <TouchableOpacity key={pkg.id} testID={`pkg-${pkg.id}`}
+                        onPress={() => setForm({ ...form, selected_pkg: pkg.id, budget: String(pkg.price), duration_days: String(pkg.duration_days) })}
+                        style={[pkgStyles.card, selected && pkgStyles.cardActive]}>
+                        {pkg.id === 'standard' && <View style={pkgStyles.tag}><Text style={pkgStyles.tagTxt}>{lang === 'ar' ? '⭐ الأكثر طلباً' : '⭐ POPULAR'}</Text></View>}
+                        <Text style={[pkgStyles.name, selected && { color: colors.primaryText }]}>{lang === 'ar' ? pkg.name_ar : pkg.name_en}</Text>
+                        <Text style={[pkgStyles.price, selected && { color: colors.primaryText }]}>${pkg.price}</Text>
+                        <View style={pkgStyles.row}>
+                          <Ionicons name="people" size={11} color={selected ? colors.primaryText : colors.accent} />
+                          <Text style={[pkgStyles.metric, selected && { color: colors.primaryText }]}>{pkg.target_reach} {lang === 'ar' ? 'مشاهدة' : 'reach'}</Text>
+                        </View>
+                        <View style={pkgStyles.row}>
+                          <Ionicons name="calendar" size={11} color={selected ? colors.primaryText : colors.accent} />
+                          <Text style={[pkgStyles.metric, selected && { color: colors.primaryText }]}>{pkg.duration_days} {lang === 'ar' ? 'يوم' : 'days'}</Text>
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+            )}
+
             <Text style={styles.label}>{lang === 'ar' ? 'عنوان الإعلان (EN)' : 'Ad Title (EN)'}</Text>
             <TextInput style={styles.input} value={form.title} onChangeText={(v) => setForm({ ...form, title: v })} placeholder="Pure Olive Oil" placeholderTextColor={colors.textMuted} />
             <Text style={styles.label}>{lang === 'ar' ? 'العنوان (AR)' : 'Title (AR)'}</Text>
@@ -154,7 +188,7 @@ export default function VendorAds() {
               ))}
             </View>
             <TouchableOpacity disabled={submitting} style={styles.submit} onPress={create}>
-              <Text style={styles.submitTxt}>{submitting ? '...' : t('createAd')}</Text>
+              <Text style={styles.submitTxt}>{submitting ? '...' : `${lang === 'ar' ? 'نشر الإعلان' : 'Publish Ad'} ($${form.budget})`}</Text>
             </TouchableOpacity>
           </ScrollView>
         </SafeAreaView>
@@ -162,6 +196,17 @@ export default function VendorAds() {
     </SafeAreaView>
   );
 }
+
+const pkgStyles = StyleSheet.create({
+  card: { backgroundColor: colors.card, borderRadius: radius.md, padding: 14, minWidth: 130, borderWidth: 2, borderColor: colors.border, position: 'relative' },
+  cardActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  tag: { position: 'absolute', top: -8, right: 8, backgroundColor: colors.accent, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 },
+  tagTxt: { color: colors.bg, fontSize: 9, fontWeight: '900' },
+  name: { color: colors.text, fontSize: 13, fontWeight: '800', marginBottom: 4 },
+  price: { color: colors.primary, fontSize: 22, fontWeight: '900', marginBottom: 8 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 },
+  metric: { color: colors.text, fontSize: 11, fontWeight: '700' },
+});
 
 const styles = StyleSheet.create({
   topbar: { justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: space.lg, paddingVertical: space.sm, borderBottomWidth: 1, borderColor: colors.border },
