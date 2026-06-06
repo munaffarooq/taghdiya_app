@@ -276,17 +276,7 @@ export default function Index() {
 
         {/* ========== ROLE-SPECIFIC DASHBOARDS (removed - now at top pinned section) ========== */}
 
-        {/* ========== PROFILE/AUTH ========== */}
-        <TouchableOpacity testID="profile-cta" style={styles.dashCard} onPress={() => router.push(user ? '/profile' : '/auth/login')}>
-          <View style={[styles.dashIcon, { backgroundColor: colors.card }]}>
-            <Ionicons name="person-circle" size={20} color={colors.text} />
-          </View>
-          <View style={{ flex: 1, marginHorizontal: 12 }}>
-            <Text style={[styles.dashTitle, isRTL && { textAlign: 'right' }]}>{user ? user.full_name : t('login')}</Text>
-            <Text style={[styles.dashSub, isRTL && { textAlign: 'right' }]}>{user ? user.role : t('noAccount')}</Text>
-          </View>
-          <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={20} color={colors.textDim} />
-        </TouchableOpacity>
+        {/* PROFILE/AUTH card removed — login button is in AppHeader (no duplicates) */}
 
         <AppFooter />
       </ScrollView>
