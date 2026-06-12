@@ -1,19 +1,28 @@
 # Test Credentials — Tayyib Platform
 
-## Standard accounts (seeded automatically)
-- **Admin**:    admin@tayyib.com / Admin@2026
-- **Vendor**:   vendor@tayyib.com / Vendor@2026
-- **Customer**: customer@tayyib.com / Customer@2026
-- **Delivery**: delivery@tayyib.com / Delivery@2026
+## Standard accounts
+- **Admin**:    admin@tayyib.com / Admin@2026  → lands on /admin
+- **Vendor**:   vendor@tayyib.com / Vendor@2026 → lands on /vendor-dashboard
+- **Customer**: customer@tayyib.com / Customer@2026 → lands on /marketplace (Public Page)
+- **Delivery**: delivery@tayyib.com / Delivery@2026 → lands on /delivery-dashboard
 
-## Newly created via vendor flow test
-- newvendor1@test.com / Pass@2026 (Happy Bakery — APPROVED)
+## Login redirect behavior
+- After successful login, users are redirected by role:
+  - admin → /admin
+  - vendor → /vendor-dashboard
+  - delivery → /delivery-dashboard
+  - customer / others → /marketplace (Public Page)
 
-## Notes
-- Vendors created via /auth/register start as **pending** and require admin approval.
-- Admin can view pending vendors at `/admin → ⏳ Pending Vendors` tab.
-- Products auto-pending; admin approves via `⏳ Pending Products` tab.
-- Marketplace renamed to "Public Page / الصفحة العامة".
-- "Near Me" filter uses IP detection (ip-api.com, no API key required).
-- Credit card payment captures: number, holder, expiry MM/YY, CVC.
-  Test card (Stripe demo): 4242 4242 4242 4242 / Any future MM/YY / Any 3-digit CVC.
+## Vendor product gating
+- Vendor MUST have an active subscription to add products (HTTP 402 otherwise)
+- Vendor MUST be admin-approved (status='approved')
+- Each product is submitted as 'pending' for admin approval
+- Admin can globally pause ALL subscriptions from /admin → 💼 Vendor Subs tab
+
+## Admin controls
+- /admin → ⏳ Pending Vendors / Pending Products (approve/reject)
+- /admin → 🎟️ Coupons (create + broadcast via in-app notification)
+- /admin → 💼 Vendor Subs (per-sub pause/resume + platform-wide kill switch)
+
+## Test coupon
+- WELCOME20: 20% off, min $50, audience=customers

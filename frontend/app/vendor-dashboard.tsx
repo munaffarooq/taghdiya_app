@@ -78,7 +78,21 @@ export default function VendorDashboard() {
       setProd({ ...prod, name: '', name_ar: '', retail_price: '', wholesale_price: '', image_url: '', description: '' });
       setMode('overview'); load();
       Alert.alert('✓', 'Product added');
-    } catch (e: any) { Alert.alert('Error', e.message); }
+    } catch (e: any) {
+      const msg = String(e?.message || e || '');
+      if (msg.includes('subscription') || msg.includes('Active subscription') || msg.includes('402') || msg.includes('Payment Required')) {
+        Alert.alert(
+          isRTL ? 'يلزم اشتراك نشط' : 'Active Subscription Required',
+          isRTL ? 'لإضافة منتجات، يجب الاشتراك في إحدى باقات البائعين أولاً.' : 'You must subscribe to a vendor plan before adding products.',
+          [
+            { text: isRTL ? 'لاحقاً' : 'Later', style: 'cancel' },
+            { text: isRTL ? 'عرض الباقات' : 'View Plans', onPress: () => router.push('/vendor-plans') }
+          ]
+        );
+      } else {
+        Alert.alert('Error', msg);
+      }
+    }
     setSubmitting(false);
   };
 

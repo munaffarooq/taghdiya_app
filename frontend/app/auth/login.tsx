@@ -17,7 +17,15 @@ export default function Login() {
 
   const submit = async () => {
     setLoading(true);
-    try { await login(email, password); router.replace('/'); }
+    try {
+      const u = await login(email, password);
+      // Admins / vendors / delivery go to their dashboard; everyone else lands on the Public Page
+      const role = (u && u.role) || '';
+      if (role === 'admin') router.replace('/admin');
+      else if (role === 'vendor') router.replace('/vendor-dashboard');
+      else if (role === 'delivery') router.replace('/delivery-dashboard');
+      else router.replace('/marketplace');
+    }
     catch (e: any) { Alert.alert('Error', e.message); }
     setLoading(false);
   };

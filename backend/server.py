@@ -598,6 +598,21 @@ async def create_product(data: ProductCreate, user = Depends(get_current_user)):
         raise HTTPException(403, "Your store is awaiting admin approval. You cannot add products yet.")
     if user["role"] != "admin" and vendor.get("approval_status") == "rejected":
         raise HTTPException(403, "Your store has been rejected. Please contact admin.")
+    # ===== SUBSCRIPTION GATE =====
+    # Vendor must have an active subscription to add products (admin bypasses)
+    if user["role"] != "admin":
+        if not await vendor_has_active_sub(user["id"]):
+            # Check why: global pause vs. no sub vs. expired
+            ps = await db.platform_settings.find_one({"_id": "vendor_subscriptions_state"})
+            if ps and ps.get("paused"):
+                raise HTTPException(402, f"Vendor subscriptions are globally paused: {ps.get('reason','Maintenance')}")
+            raise HTTPException(402, "Active subscription required. Please subscribe to a vendor plan before adding products.")
+        # Enforce max_products quota from the active subscription
+        sub = await db.vendor_subscriptions.find_one({"user_id": user["id"], "status": "active"})
+        if sub and sub.get("max_products"):
+            count = await db.products.count_documents({"vendor_id": vendor["id"]})
+            if count >= sub["max_products"]:
+                raise HTTPException(402, f"Your plan allows up to {sub['max_products']} products. Upgrade to add more.")
     # Auto-approve if admin creates; otherwise pending
     extra = {
         "approval_status": "approved" if user["role"] == "admin" else "pending",
@@ -1127,6 +1142,101 @@ async def cancel_vendor_plan(sid: str, user = Depends(get_current_user)):
         raise HTTPException(403, "Forbidden")
     await db.vendor_subscriptions.update_one({"id": sid}, {"$set": {"status": "cancelled"}})
     return {"success": True}
+
+# ============ ADMIN SUBSCRIPTION CONTROLS ============
+@api.get("/admin/vendor-subscriptions")
+async def admin_list_vendor_subs(user = Depends(admin_only)):
+    items = await db.vendor_subscriptions.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    # Enrich with vendor + user info
+    for s in items:
+        v = await db.vendors.find_one({"id": s.get("vendor_id")}, {"_id": 0, "name": 1, "name_ar": 1})
+        u = await db.users.find_one({"id": s.get("user_id")}, {"_id": 0, "full_name": 1, "email": 1})
+        s["vendor_name"] = (v or {}).get("name", "—")
+        s["owner_name"] = (u or {}).get("full_name", "—")
+        s["owner_email"] = (u or {}).get("email", "—")
+    return items
+
+@api.post("/admin/vendor-subscriptions/{sid}/pause")
+async def admin_pause_vendor_sub(sid: str, user = Depends(admin_only)):
+    s = await db.vendor_subscriptions.find_one({"id": sid})
+    if not s: raise HTTPException(404, "Not found")
+    await db.vendor_subscriptions.update_one({"id": sid}, {"$set": {"status": "paused"}})
+    await db.notifications.insert_one({
+        "id": str(uuid.uuid4()), "user_id": s["user_id"],
+        "type": "subscription_paused", "title": "Your subscription was paused",
+        "body": "An admin has paused your store subscription. Contact support to reactivate.",
+        "data": {"subscription_id": sid}, "read": False,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    })
+    return {"success": True}
+
+@api.post("/admin/vendor-subscriptions/{sid}/resume")
+async def admin_resume_vendor_sub(sid: str, user = Depends(admin_only)):
+    if not await db.vendor_subscriptions.find_one({"id": sid}):
+        raise HTTPException(404, "Not found")
+    await db.vendor_subscriptions.update_one({"id": sid}, {"$set": {"status": "active"}})
+    return {"success": True}
+
+@api.put("/admin/vendor-subscriptions/{sid}")
+async def admin_update_vendor_sub(sid: str, data: dict, user = Depends(admin_only)):
+    """Admin can extend expiry, change tier or update any field on a vendor's subscription."""
+    if not await db.vendor_subscriptions.find_one({"id": sid}):
+        raise HTTPException(404, "Not found")
+    # Sanitize allowed fields
+    allowed = {"status", "tier", "max_products", "max_ads", "featured_listing",
+               "price", "frequency", "expires_at", "plan_name"}
+    update = {k: v for k, v in (data or {}).items() if k in allowed}
+    if not update:
+        raise HTTPException(400, "No valid fields to update")
+    await db.vendor_subscriptions.update_one({"id": sid}, {"$set": update})
+    return await db.vendor_subscriptions.find_one({"id": sid}, {"_id": 0})
+
+# ---- PLATFORM-WIDE KILL SWITCH ----
+@api.get("/admin/platform/subscriptions-state")
+async def admin_get_subs_state(user = Depends(admin_only)):
+    """Returns the platform-wide vendor subscription state (paused/active globally)."""
+    s = await db.platform_settings.find_one({"_id": "vendor_subscriptions_state"})
+    return {"globally_paused": bool((s or {}).get("paused", False)),
+            "reason": (s or {}).get("reason", ""),
+            "updated_at": (s or {}).get("updated_at")}
+
+@api.post("/admin/platform/subscriptions-pause-all")
+async def admin_pause_all_subs(data: Optional[dict] = None, user = Depends(admin_only)):
+    """Pause vendor subscriptions for ALL vendors (e.g. maintenance window).
+    Sets a platform flag AND flips every active sub to 'paused'."""
+    reason = (data or {}).get("reason", "Platform maintenance")
+    now = datetime.now(timezone.utc).isoformat()
+    await db.platform_settings.update_one(
+        {"_id": "vendor_subscriptions_state"},
+        {"$set": {"paused": True, "reason": reason, "updated_at": now, "updated_by": user["id"]}},
+        upsert=True
+    )
+    r = await db.vendor_subscriptions.update_many({"status": "active"}, {"$set": {"status": "paused", "paused_reason": reason}})
+    return {"success": True, "paused_count": r.modified_count, "reason": reason}
+
+@api.post("/admin/platform/subscriptions-resume-all")
+async def admin_resume_all_subs(user = Depends(admin_only)):
+    """Unpause vendor subscriptions globally and resume those paused by the kill switch."""
+    now = datetime.now(timezone.utc).isoformat()
+    await db.platform_settings.update_one(
+        {"_id": "vendor_subscriptions_state"},
+        {"$set": {"paused": False, "reason": "", "updated_at": now, "updated_by": user["id"]}},
+        upsert=True
+    )
+    r = await db.vendor_subscriptions.update_many({"status": "paused"}, {"$set": {"status": "active"}, "$unset": {"paused_reason": ""}})
+    return {"success": True, "resumed_count": r.modified_count}
+
+# ---- helper: does this user have an active vendor subscription? ----
+async def vendor_has_active_sub(user_id: str) -> bool:
+    # Platform-wide pause overrides everything
+    s = await db.platform_settings.find_one({"_id": "vendor_subscriptions_state"})
+    if s and s.get("paused"): return False
+    now = datetime.now(timezone.utc).isoformat()
+    sub = await db.vendor_subscriptions.find_one({
+        "user_id": user_id, "status": "active",
+        "$or": [{"expires_at": {"$gt": now}}, {"expires_at": None}]
+    })
+    return sub is not None
 
 # ============ SPONSORED ADS ============
 @api.get("/ads/featured")

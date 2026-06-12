@@ -9,7 +9,7 @@ import { useAuthGuard } from '../src/useAuthGuard';
 import { colors, radius, space } from '../src/theme';
 import AppHeader from '../components/AppHeader';
 
-type Tab = 'overview' | 'users' | 'vendors' | 'pending-vendors' | 'products' | 'pending-products' | 'orders' | 'reviews' | 'ads' | 'partners' | 'plans' | 'commission' | 'contact' | 'banking' | 'coupons';
+type Tab = 'overview' | 'users' | 'vendors' | 'pending-vendors' | 'products' | 'pending-products' | 'orders' | 'reviews' | 'ads' | 'partners' | 'plans' | 'subscriptions' | 'commission' | 'contact' | 'banking' | 'coupons';
 
 export default function Admin() {
   const router = useRouter();
@@ -24,6 +24,14 @@ export default function Admin() {
   const [contact, setContact] = useState<any>(null);
   const [editItem, setEditItem] = useState<any>(null);
   const [showForm, setShowForm] = useState(false);
+  // Vendor subscriptions kill-switch state
+  const [subsGloballyPaused, setSubsGloballyPaused] = useState(false);
+
+  // Fetch global subs state once
+  useEffect(() => {
+    if (!user || user.role !== 'admin') return;
+    api('/admin/platform/subscriptions-state').then(d => setSubsGloballyPaused(!!d.globally_paused)).catch(() => {});
+  }, [user]);
 
   useEffect(() => {
     if (!guard.ready || !user || user.role !== 'admin') return;
@@ -46,6 +54,7 @@ export default function Admin() {
       else if (tab === 'plans') path = '/vendor-plans';
       else if (tab === 'partners') path = '/delivery/partners';
       else if (tab === 'coupons') path = '/admin/coupons';
+      else if (tab === 'subscriptions') path = '/admin/vendor-subscriptions';
       else if (tab === 'ads') {
         const a = await fetch(`${process.env.EXPO_PUBLIC_BACKEND_URL}/api/ads/featured?placement=home_hero`).then(r => r.json());
         const b = await fetch(`${process.env.EXPO_PUBLIC_BACKEND_URL}/api/ads/featured?placement=home_featured`).then(r => r.json());
@@ -259,6 +268,7 @@ export default function Admin() {
     { k: 'coupons', l: lang === 'ar' ? '🎟️ كوبونات' : '🎟️ Coupons', i: 'pricetag' },
     { k: 'partners', l: lang === 'ar' ? 'شركاء التوصيل' : 'Partners', i: 'bicycle' },
     { k: 'plans', l: lang === 'ar' ? 'باقات' : 'Plans', i: 'diamond' },
+    { k: 'subscriptions', l: lang === 'ar' ? '💼 اشتراكات الموردين' : '💼 Vendor Subs', i: 'card' },
     { k: 'commission', l: lang === 'ar' ? 'عمولات' : 'Commission', i: 'cash' },
     { k: 'contact', l: lang === 'ar' ? 'تواصل' : 'Contact', i: 'call' },
     { k: 'banking', l: lang === 'ar' ? 'بنك' : 'Banking', i: 'card' },
@@ -391,6 +401,91 @@ export default function Admin() {
             </View>
           </ItemCard>
         ))}
+
+        {/* ============ VENDOR SUBSCRIPTIONS ============ */}
+        {tab === 'subscriptions' && (
+          <>
+            {/* Platform-wide kill switch */}
+            <View style={[{ backgroundColor: subsGloballyPaused ? '#D87B7B22' : colors.card, padding: 14, borderRadius: 12, marginBottom: 14, borderWidth: 1, borderColor: subsGloballyPaused ? '#D87B7B' : colors.border }]}>
+              <View style={[{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 10 }]}>
+                <Ionicons name={subsGloballyPaused ? 'pause-circle' : 'shield-checkmark'} size={28} color={subsGloballyPaused ? '#D87B7B' : colors.primary} />
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.itemTitle, { fontSize: 14 }]}>{lang === 'ar' ? 'حالة الاشتراكات على المنصة' : 'Platform Subscriptions Status'}</Text>
+                  <Text style={[styles.itemMeta, { color: subsGloballyPaused ? '#D87B7B' : colors.primary, fontWeight: '900' }]}>
+                    {subsGloballyPaused ? (lang === 'ar' ? '⏸ موقوفة لجميع الموردين' : '⏸ PAUSED for ALL vendors') : (lang === 'ar' ? '✓ نشطة' : '✓ Active')}
+                  </Text>
+                </View>
+              </View>
+              <View style={[{ flexDirection: 'row', gap: 8, marginTop: 12 }]}>
+                {!subsGloballyPaused ? (
+                  <TouchableOpacity testID="pause-all-subs" style={[{ flex: 1, backgroundColor: '#D87B7B', padding: 12, borderRadius: 10, alignItems: 'center', flexDirection: 'row', justifyContent: 'center', gap: 6 }]}
+                    onPress={() => {
+                      Alert.alert(
+                        lang === 'ar' ? '⚠ إيقاف جميع الاشتراكات' : '⚠ Pause ALL Subscriptions',
+                        lang === 'ar' ? 'سيتم إيقاف اشتراكات كل الموردين فوراً. لن يستطيعوا إضافة منتجات حتى استئناف الاشتراكات.' : 'This will pause every vendor subscription immediately. No vendor will be able to add products until resumed.',
+                        [{ text: lang === 'ar' ? 'إلغاء' : 'Cancel', style: 'cancel' },
+                         { text: lang === 'ar' ? 'نعم، إيقاف' : 'Yes, Pause All', style: 'destructive', onPress: async () => {
+                          try { const r = await api('/admin/platform/subscriptions-pause-all', { method: 'POST', body: { reason: 'Admin manual pause' } });
+                                setSubsGloballyPaused(true); Alert.alert('✓', `${r.paused_count} subscriptions paused`); reload(); }
+                          catch (e: any) { Alert.alert('Error', e.message); }
+                        }}]
+                      );
+                    }}>
+                    <Ionicons name="pause-circle" size={18} color="#fff" />
+                    <Text style={{ color: '#fff', fontWeight: '900', fontSize: 13 }}>{lang === 'ar' ? 'إيقاف الكل' : 'Pause ALL Vendors'}</Text>
+                  </TouchableOpacity>
+                ) : (
+                  <TouchableOpacity testID="resume-all-subs" style={[{ flex: 1, backgroundColor: colors.primary, padding: 12, borderRadius: 10, alignItems: 'center', flexDirection: 'row', justifyContent: 'center', gap: 6 }]}
+                    onPress={async () => {
+                      try { const r = await api('/admin/platform/subscriptions-resume-all', { method: 'POST', body: {} });
+                            setSubsGloballyPaused(false); Alert.alert('✓', `${r.resumed_count} subscriptions resumed`); reload(); }
+                      catch (e: any) { Alert.alert('Error', e.message); }
+                    }}>
+                    <Ionicons name="play-circle" size={18} color={colors.primaryText} />
+                    <Text style={{ color: colors.primaryText, fontWeight: '900', fontSize: 13 }}>{lang === 'ar' ? 'استئناف الكل' : 'Resume ALL'}</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            </View>
+
+            {data.length === 0 && !loading && (
+              <Text style={{ color: colors.textDim, textAlign: 'center', padding: 30 }}>
+                {lang === 'ar' ? 'لا توجد اشتراكات حالياً' : 'No active subscriptions yet'}
+              </Text>
+            )}
+            {data.map((s: any) => {
+              const pillColor = s.status === 'active' ? colors.primary : (s.status === 'paused' ? colors.accent : '#D87B7B');
+              return (
+                <ItemCard key={s.id}>
+                  <View style={[{ flexDirection: 'row', alignItems: 'flex-start', gap: 10 }]}>
+                    <View style={[{ width: 44, height: 44, borderRadius: 12, backgroundColor: pillColor + '22', alignItems: 'center', justifyContent: 'center' }]}>
+                      <Ionicons name="diamond" size={20} color={pillColor} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.itemTitle}>{s.vendor_name} <Text style={{ color: pillColor, fontSize: 11 }}>• {s.status}</Text></Text>
+                      <Text style={styles.itemMeta}>{s.plan_name} ({s.tier}) — ${s.price}/{s.frequency}</Text>
+                      <Text style={styles.itemMeta}>{s.owner_email}</Text>
+                      <Text style={styles.itemMeta}>{lang === 'ar' ? 'ينتهي' : 'Expires'}: {s.expires_at ? new Date(s.expires_at).toLocaleDateString() : '—'}</Text>
+                    </View>
+                  </View>
+                  <View style={[{ flexDirection: 'row', gap: 8, marginTop: 12 }]}>
+                    {s.status === 'active' ? (
+                      <TouchableOpacity style={[{ flex: 1, backgroundColor: colors.accent, padding: 10, borderRadius: 10, alignItems: 'center' }]}
+                        onPress={async () => { try { await api(`/admin/vendor-subscriptions/${s.id}/pause`, { method: 'POST', body: {} }); reload(); } catch (e: any) { Alert.alert('Error', e.message); } }}>
+                        <Text style={{ color: colors.bg, fontWeight: '900', fontSize: 12 }}>⏸ {lang === 'ar' ? 'إيقاف' : 'Pause'}</Text>
+                      </TouchableOpacity>
+                    ) : (
+                      <TouchableOpacity style={[{ flex: 1, backgroundColor: colors.primary, padding: 10, borderRadius: 10, alignItems: 'center' }]}
+                        onPress={async () => { try { await api(`/admin/vendor-subscriptions/${s.id}/resume`, { method: 'POST', body: {} }); reload(); } catch (e: any) { Alert.alert('Error', e.message); } }}>
+                        <Text style={{ color: colors.primaryText, fontWeight: '900', fontSize: 12 }}>▶ {lang === 'ar' ? 'تفعيل' : 'Activate'}</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                </ItemCard>
+              );
+            })}
+          </>
+        )}
 
         {/* ============ COUPONS ============ */}
         {tab === 'coupons' && (
