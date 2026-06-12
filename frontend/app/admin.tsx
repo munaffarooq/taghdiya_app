@@ -9,7 +9,7 @@ import { useAuthGuard } from '../src/useAuthGuard';
 import { colors, radius, space } from '../src/theme';
 import AppHeader from '../components/AppHeader';
 
-type Tab = 'overview' | 'users' | 'vendors' | 'pending-vendors' | 'products' | 'pending-products' | 'orders' | 'reviews' | 'ads' | 'partners' | 'plans' | 'commission' | 'contact' | 'banking';
+type Tab = 'overview' | 'users' | 'vendors' | 'pending-vendors' | 'products' | 'pending-products' | 'orders' | 'reviews' | 'ads' | 'partners' | 'plans' | 'commission' | 'contact' | 'banking' | 'coupons';
 
 export default function Admin() {
   const router = useRouter();
@@ -45,6 +45,7 @@ export default function Admin() {
       else if (tab === 'reviews') path = '/reviews';
       else if (tab === 'plans') path = '/vendor-plans';
       else if (tab === 'partners') path = '/delivery/partners';
+      else if (tab === 'coupons') path = '/admin/coupons';
       else if (tab === 'ads') {
         const a = await fetch(`${process.env.EXPO_PUBLIC_BACKEND_URL}/api/ads/featured?placement=home_hero`).then(r => r.json());
         const b = await fetch(`${process.env.EXPO_PUBLIC_BACKEND_URL}/api/ads/featured?placement=home_featured`).then(r => r.json());
@@ -147,6 +148,30 @@ export default function Admin() {
           title: editItem.title, title_ar: editItem.title_ar, image_url: editItem.image_url,
           budget: parseFloat(editItem.budget) || 0, status: editItem.status
         }});
+      } else if (tab === 'coupons') {
+        if (!editItem.code) { Alert.alert('!', 'Code required'); return; }
+        if (editItem.__new || !editItem.id) {
+          await api('/admin/coupons', { method: 'POST', body: {
+            code: editItem.code,
+            title: editItem.title || '', title_ar: editItem.title_ar || '',
+            discount_type: editItem.discount_type || 'percent',
+            discount_value: parseFloat(editItem.discount_value) || 0,
+            min_order: parseFloat(editItem.min_order) || 0,
+            max_discount: parseFloat(editItem.max_discount) || 0,
+            usage_limit: parseInt(editItem.usage_limit) || 0,
+            audience: editItem.audience || 'all',
+          }});
+        } else {
+          await api(`/admin/coupons/${editItem.id}`, { method: 'PUT', body: {
+            title: editItem.title, title_ar: editItem.title_ar,
+            discount_type: editItem.discount_type,
+            discount_value: parseFloat(editItem.discount_value) || 0,
+            min_order: parseFloat(editItem.min_order) || 0,
+            usage_limit: parseInt(editItem.usage_limit) || 0,
+            audience: editItem.audience,
+            active: editItem.active !== false,
+          }});
+        }
       }
       closeForm();
       reload();
@@ -231,6 +256,7 @@ export default function Admin() {
     { k: 'orders', l: lang === 'ar' ? 'طلبات' : 'Orders', i: 'receipt' },
     { k: 'reviews', l: lang === 'ar' ? 'تقييمات' : 'Reviews', i: 'star' },
     { k: 'ads', l: lang === 'ar' ? 'إعلانات' : 'Ads', i: 'megaphone' },
+    { k: 'coupons', l: lang === 'ar' ? '🎟️ كوبونات' : '🎟️ Coupons', i: 'pricetag' },
     { k: 'partners', l: lang === 'ar' ? 'شركاء التوصيل' : 'Partners', i: 'bicycle' },
     { k: 'plans', l: lang === 'ar' ? 'باقات' : 'Plans', i: 'diamond' },
     { k: 'commission', l: lang === 'ar' ? 'عمولات' : 'Commission', i: 'cash' },
@@ -366,7 +392,54 @@ export default function Admin() {
           </ItemCard>
         ))}
 
-        {/* ============ PENDING PRODUCTS ============ */}
+        {/* ============ COUPONS ============ */}
+        {tab === 'coupons' && (
+          <>
+            <TouchableOpacity testID="new-coupon-btn" style={styles.createBtn} onPress={() => { setEditItem(null); setShowForm(true); }}>
+              <Ionicons name="add-circle" size={18} color={colors.primaryText} />
+              <Text style={styles.createTxt}>{lang === 'ar' ? '+ كوبون خصم جديد' : '+ New Discount Coupon'}</Text>
+            </TouchableOpacity>
+            {data.length === 0 && !loading && (
+              <Text style={{ color: colors.textDim, textAlign: 'center', padding: 30 }}>
+                {lang === 'ar' ? 'لا توجد كوبونات. أنشئ كوبونك الأول!' : 'No coupons yet. Create your first one!'}
+              </Text>
+            )}
+            {data.map((c: any) => (
+              <ItemCard key={c.id}>
+                <View style={[{ flexDirection: 'row', alignItems: 'center', gap: 12 }]}>
+                  <View style={[{ width: 50, height: 50, borderRadius: 12, backgroundColor: colors.accent + '22', alignItems: 'center', justifyContent: 'center' }]}>
+                    <Ionicons name="pricetag" size={22} color={colors.accent} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.itemTitle, { letterSpacing: 1 }]}>{c.code}</Text>
+                    <Text style={styles.itemMeta}>
+                      {c.discount_type === 'percent' ? `${c.discount_value}%` : `$${c.discount_value}`} {lang === 'ar' ? 'خصم' : 'off'}
+                      {c.min_order > 0 ? ` • ${lang === 'ar' ? 'حد أدنى' : 'min'} $${c.min_order}` : ''}
+                    </Text>
+                    <Text style={styles.itemMeta}>{lang === 'ar' ? 'الجمهور' : 'Audience'}: <Text style={{ color: colors.primary }}>{c.audience}</Text> • {lang === 'ar' ? 'استُخدم' : 'used'}: {c.used_count || 0}{c.usage_limit ? `/${c.usage_limit}` : ''}</Text>
+                  </View>
+                </View>
+                <View style={[{ flexDirection: 'row', gap: 8, marginTop: 10 }]}>
+                  <TouchableOpacity testID={`broadcast-${c.id}`} style={[{ flex: 1, backgroundColor: colors.primary, padding: 10, borderRadius: 10, alignItems: 'center', flexDirection: 'row', justifyContent: 'center', gap: 6 }]}
+                    onPress={async () => {
+                      try {
+                        const r = await api(`/admin/coupons/${c.id}/broadcast`, { method: 'POST', body: {} });
+                        Alert.alert(lang === 'ar' ? '✓ تم الإرسال' : '✓ Sent', lang === 'ar' ? `أُرسل الكوبون إلى ${r.delivered_to} مستخدم` : `Broadcast to ${r.delivered_to} users`);
+                      } catch (e: any) { Alert.alert('Error', e.message); }
+                    }}>
+                    <Ionicons name="send" size={14} color={colors.primaryText} />
+                    <Text style={{ color: colors.primaryText, fontWeight: '900', fontSize: 12 }}>{lang === 'ar' ? 'بث / إرسال' : 'Broadcast'}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={[{ width: 40, height: 40, borderRadius: 10, backgroundColor: colors.card, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#D87B7B' }]}
+                    onPress={() => confirmDelete(c.code, async () => { try { await api(`/admin/coupons/${c.id}`, { method: 'DELETE' }); reload(); } catch (e: any) { Alert.alert('Error', e.message); } })}>
+                    <Ionicons name="trash" size={16} color="#D87B7B" />
+                  </TouchableOpacity>
+                </View>
+              </ItemCard>
+            ))}
+          </>
+        )}
+
         {tab === 'pending-products' && data.length === 0 && !loading && (
           <Text style={{ color: colors.textDim, textAlign: 'center', padding: 40 }}>{lang === 'ar' ? '✅ لا توجد منتجات قيد الانتظار' : '✅ No pending products'}</Text>
         )}
@@ -646,6 +719,48 @@ export default function Admin() {
                     {['active', 'paused'].map(s => (
                       <TouchableOpacity key={s} style={[styles.roleChip, editItem.status === s && styles.roleChipActive]} onPress={() => setEditItem({ ...editItem, status: s })}>
                         <Text style={[styles.roleChipTxt, editItem.status === s && { color: colors.primaryText }]}>{s}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                </>
+              )}
+              {tab === 'coupons' && (
+                <>
+                  <Field label={lang === 'ar' ? 'كود الكوبون (مثل WELCOME20)' : 'Coupon Code (e.g. WELCOME20)'}
+                    value={editItem?.code || ''}
+                    onChange={(v: string) => setEditItem({ ...(editItem || {}), code: v.toUpperCase() })} />
+                  <Field label={lang === 'ar' ? 'العنوان (EN)' : 'Title (EN)'}
+                    value={editItem?.title || ''}
+                    onChange={(v: string) => setEditItem({ ...(editItem || {}), title: v })} />
+                  <Field label={lang === 'ar' ? 'العنوان (AR)' : 'Title (AR)'}
+                    value={editItem?.title_ar || ''}
+                    onChange={(v: string) => setEditItem({ ...(editItem || {}), title_ar: v })} />
+                  <Text style={styles.label}>{lang === 'ar' ? 'نوع الخصم' : 'Discount Type'}</Text>
+                  <View style={[{ flexDirection: 'row', gap: 8 }]}>
+                    {['percent', 'fixed'].map(t => (
+                      <TouchableOpacity key={t} style={[styles.roleChip, (editItem?.discount_type || 'percent') === t && styles.roleChipActive]}
+                        onPress={() => setEditItem({ ...(editItem || {}), discount_type: t })}>
+                        <Text style={[styles.roleChipTxt, (editItem?.discount_type || 'percent') === t && { color: colors.primaryText }]}>{t === 'percent' ? '% Percent' : '$ Fixed'}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                  <Field label={lang === 'ar' ? 'قيمة الخصم' : 'Discount Value'}
+                    value={String(editItem?.discount_value || '')}
+                    onChange={(v: string) => setEditItem({ ...(editItem || {}), discount_value: parseFloat(v) || 0 })} kb="numeric" />
+                  <Row>
+                    <Field label={lang === 'ar' ? 'حد أدنى للطلب $' : 'Min Order $'}
+                      value={String(editItem?.min_order || 0)}
+                      onChange={(v: string) => setEditItem({ ...(editItem || {}), min_order: parseFloat(v) || 0 })} kb="numeric" />
+                    <Field label={lang === 'ar' ? 'حد عدد الاستخدامات' : 'Usage Limit (0=∞)'}
+                      value={String(editItem?.usage_limit || 0)}
+                      onChange={(v: string) => setEditItem({ ...(editItem || {}), usage_limit: parseInt(v) || 0 })} kb="numeric" />
+                  </Row>
+                  <Text style={styles.label}>{lang === 'ar' ? 'الجمهور المستهدف' : 'Audience'}</Text>
+                  <View style={[{ flexDirection: 'row', gap: 8 }]}>
+                    {['all', 'customers', 'vendors'].map(a => (
+                      <TouchableOpacity key={a} style={[styles.roleChip, (editItem?.audience || 'all') === a && styles.roleChipActive]}
+                        onPress={() => setEditItem({ ...(editItem || {}), audience: a })}>
+                        <Text style={[styles.roleChipTxt, (editItem?.audience || 'all') === a && { color: colors.primaryText }]}>{a}</Text>
                       </TouchableOpacity>
                     ))}
                   </View>

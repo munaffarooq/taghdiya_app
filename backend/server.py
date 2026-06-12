@@ -769,6 +769,106 @@ async def reject_product(pid: str, data: dict, user = Depends(admin_only)):
         })
     return {"success": True}
 
+# ============ COUPONS / DISCOUNT CODES ============
+class CouponCreate(BaseModel):
+    code: str
+    title: str = ""
+    title_ar: str = ""
+    discount_type: Literal["percent", "fixed"] = "percent"
+    discount_value: float
+    min_order: float = 0.0
+    max_discount: float = 0.0  # 0 = no cap
+    valid_until: Optional[str] = None  # ISO date
+    usage_limit: int = 0  # 0 = unlimited
+    audience: Literal["all", "customers", "vendors"] = "all"
+
+@api.get("/admin/coupons")
+async def admin_list_coupons(user = Depends(admin_only)):
+    return await db.coupons.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+
+@api.post("/admin/coupons")
+async def admin_create_coupon(data: CouponCreate, user = Depends(admin_only)):
+    code = data.code.strip().upper()
+    if await db.coupons.find_one({"code": code}):
+        raise HTTPException(400, "Coupon code already exists")
+    doc = {
+        "id": str(uuid.uuid4()), **data.dict(),
+        "code": code,
+        "used_count": 0,
+        "active": True,
+        "created_by": user["id"],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.coupons.insert_one(doc)
+    return {k: v for k, v in doc.items() if k != "_id"}
+
+@api.put("/admin/coupons/{cid}")
+async def admin_update_coupon(cid: str, data: dict, user = Depends(admin_only)):
+    if not await db.coupons.find_one({"id": cid}):
+        raise HTTPException(404, "Not found")
+    data.pop("id", None); data.pop("_id", None)
+    await db.coupons.update_one({"id": cid}, {"$set": data})
+    return await db.coupons.find_one({"id": cid}, {"_id": 0})
+
+@api.delete("/admin/coupons/{cid}")
+async def admin_delete_coupon(cid: str, user = Depends(admin_only)):
+    r = await db.coupons.delete_one({"id": cid})
+    if r.deleted_count == 0: raise HTTPException(404, "Not found")
+    return {"success": True}
+
+@api.post("/admin/coupons/{cid}/broadcast")
+async def admin_broadcast_coupon(cid: str, user = Depends(admin_only)):
+    """Broadcast a coupon as an in-app notification to all users in the audience.
+    Also stub: sends as email if SMTP configured."""
+    c = await db.coupons.find_one({"id": cid})
+    if not c: raise HTTPException(404, "Not found")
+    audience = c.get("audience", "all")
+    q: dict = {}
+    if audience == "customers": q["role"] = "customer"
+    elif audience == "vendors":  q["role"] = "vendor"
+    users = await db.users.find(q, {"id": 1, "email": 1, "full_name": 1}).to_list(5000)
+    notif_docs = []
+    for u in users:
+        notif_docs.append({
+            "id": str(uuid.uuid4()), "user_id": u["id"],
+            "type": "coupon",
+            "title": c.get("title") or f"Discount: {c['code']}",
+            "body": f"{c['code']} — {c['discount_value']}{'%' if c['discount_type']=='percent' else '$'} off",
+            "data": {"coupon_code": c["code"]},
+            "read": False,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+    if notif_docs:
+        await db.notifications.insert_many(notif_docs)
+    # Email sending is stubbed (logged) — real SMTP would go here
+    logging.info(f"[COUPON BROADCAST] code={c['code']} → {len(users)} recipients ({audience})")
+    return {"success": True, "delivered_to": len(users), "audience": audience}
+
+@api.post("/coupons/validate")
+async def validate_coupon(data: dict, user = Depends(get_current_user)):
+    code = (data.get("code") or "").strip().upper()
+    order_total = float(data.get("order_total") or 0)
+    if not code: raise HTTPException(400, "Code required")
+    c = await db.coupons.find_one({"code": code, "active": True}, {"_id": 0})
+    if not c: raise HTTPException(404, "Invalid or expired coupon")
+    if c.get("valid_until"):
+        try:
+            if datetime.fromisoformat(c["valid_until"]) < datetime.now(timezone.utc):
+                raise HTTPException(400, "Coupon expired")
+        except ValueError: pass
+    if c.get("usage_limit", 0) > 0 and c.get("used_count", 0) >= c["usage_limit"]:
+        raise HTTPException(400, "Coupon usage limit reached")
+    if c.get("min_order", 0) > 0 and order_total < c["min_order"]:
+        raise HTTPException(400, f"Minimum order ${c['min_order']} required")
+    # Compute discount
+    if c["discount_type"] == "percent":
+        disc = order_total * (c["discount_value"] / 100)
+    else:
+        disc = c["discount_value"]
+    if c.get("max_discount", 0) > 0:
+        disc = min(disc, c["max_discount"])
+    return {"valid": True, "coupon": c, "discount_amount": round(disc, 2), "new_total": round(max(0.0, order_total - disc), 2)}
+
 # ============ IP-BASED LOCATION ============
 @api.get("/location/from-ip")
 async def location_from_ip(request: Request):

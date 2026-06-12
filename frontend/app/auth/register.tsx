@@ -96,7 +96,21 @@ export default function Register() {
         router.replace('/');
       }
     } catch (e: any) {
-      Alert.alert('Error', e.message);
+      const errMsg = String(e?.message || e || '');
+      const isDup = errMsg.toLowerCase().includes('already registered') || errMsg.includes('400');
+      if (isDup) {
+        Alert.alert(
+          isRTL ? 'البريد الإلكتروني مسجّل مسبقاً' : 'Email Already Registered',
+          isRTL ? 'يوجد حساب بهذا البريد بالفعل. هل تريد تسجيل الدخول؟'
+                : 'An account with this email already exists. Would you like to log in?',
+          [
+            { text: isRTL ? 'إلغاء' : 'Cancel', style: 'cancel' },
+            { text: isRTL ? 'تسجيل الدخول' : 'Log In', onPress: () => router.replace('/auth/login') }
+          ]
+        );
+      } else {
+        Alert.alert(isRTL ? 'حدث خطأ' : 'Error', errMsg);
+      }
     }
     setLoading(false);
   };

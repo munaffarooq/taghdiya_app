@@ -26,6 +26,7 @@ export default function VendorDashboard() {
   const [store, setStore] = useState({ name: '', name_ar: '', type: 'store', description: '', city: '', country: '', cover_url: '', logo_url: '', video_url: '' });
   // Product form
   const [prod, setProd] = useState({ name: '', name_ar: '', retail_price: '', wholesale_price: '', wholesale_min_qty: '10', stock: '100', calories_per_100g: '0', protein_g: '0', carbs_g: '0', fat_g: '0', quality_grade: '8', category: '', image_url: '', video_url: '', description: '' });
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -186,30 +187,48 @@ export default function VendorDashboard() {
         ) : (
           <>
             <Text style={styles.section}>{t('addProduct')}</Text>
-            <TextInput testID="p-name" placeholder={t('productName')} placeholderTextColor={colors.textMuted} style={styles.input} value={prod.name} onChangeText={(v) => setProd({ ...prod, name: v })} />
-            <TextInput testID="p-name-ar" placeholder="اسم المنتج (عربي)" placeholderTextColor={colors.textMuted} style={styles.input} value={prod.name_ar} onChangeText={(v) => setProd({ ...prod, name_ar: v })} />
-            <TextInput testID="p-desc" placeholder={t('storeDescription')} placeholderTextColor={colors.textMuted} style={[styles.input, { minHeight: 70 }]} multiline value={prod.description} onChangeText={(v) => setProd({ ...prod, description: v })} />
-            <TextInput testID="p-image" placeholder={t('imageUrl')} placeholderTextColor={colors.textMuted} style={styles.input} value={prod.image_url} onChangeText={(v) => setProd({ ...prod, image_url: v })} />
-            <TextInput testID="p-video" placeholder={t('videoUrl')} placeholderTextColor={colors.textMuted} style={styles.input} value={prod.video_url} onChangeText={(v) => setProd({ ...prod, video_url: v })} />
-            <View style={[styles.row2, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-              <TextInput testID="p-retail" placeholder={t('retailPrice')} keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.retail_price} onChangeText={(v) => setProd({ ...prod, retail_price: v })} />
-              <TextInput testID="p-wholesale" placeholder={t('wholesalePrice')} keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.wholesale_price} onChangeText={(v) => setProd({ ...prod, wholesale_price: v })} />
+            <View style={{ backgroundColor: colors.primary + '15', padding: 10, borderRadius: 10, marginBottom: 14, borderWidth: 1, borderColor: colors.primary + '44' }}>
+              <Text style={{ color: colors.primary, fontSize: 11, fontWeight: '700' }}>
+                {isRTL ? '⏳ سيقوم الأدمن بمراجعة المنتج قبل النشر' : '⏳ Admin will review your product before it goes live'}
+              </Text>
             </View>
-            <View style={[styles.row2, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-              <TextInput testID="p-stock" placeholder={t('stock')} keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.stock} onChangeText={(v) => setProd({ ...prod, stock: v })} />
-              <TextInput testID="p-category" placeholder="Category" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.category} onChangeText={(v) => setProd({ ...prod, category: v })} />
-            </View>
-            <View style={[styles.row2, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-              <TextInput testID="p-cal" placeholder={`${t('calories')}/100g`} keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.calories_per_100g} onChangeText={(v) => setProd({ ...prod, calories_per_100g: v })} />
-              <TextInput testID="p-grade" placeholder={`${t('qualityGrade')} 1-10`} keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.quality_grade} onChangeText={(v) => setProd({ ...prod, quality_grade: v })} />
-            </View>
-            <View style={[styles.row2, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-              <TextInput testID="p-protein" placeholder="Protein g" keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.protein_g} onChangeText={(v) => setProd({ ...prod, protein_g: v })} />
-              <TextInput testID="p-carbs" placeholder="Carbs g" keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.carbs_g} onChangeText={(v) => setProd({ ...prod, carbs_g: v })} />
-              <TextInput testID="p-fat" placeholder="Fat g" keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.fat_g} onChangeText={(v) => setProd({ ...prod, fat_g: v })} />
-            </View>
+
+            {/* ===== REQUIRED FIELDS ===== */}
+            <Text style={{ color: colors.text, fontSize: 13, fontWeight: '900', marginBottom: 6 }}>{isRTL ? '* الحقول المطلوبة' : '* Required fields'}</Text>
+            <TextInput testID="p-name" placeholder={isRTL ? '* اسم المنتج' : '* Product name'} placeholderTextColor={colors.textMuted} style={styles.input} value={prod.name} onChangeText={(v) => setProd({ ...prod, name: v })} />
+            <TextInput testID="p-retail" placeholder={isRTL ? '* السعر ($)' : '* Price ($)'} keyboardType="numeric" placeholderTextColor={colors.textMuted} style={styles.input} value={prod.retail_price} onChangeText={(v) => setProd({ ...prod, retail_price: v })} />
+            <TextInput testID="p-desc" placeholder={isRTL ? '* وصف المنتج' : '* Product description'} placeholderTextColor={colors.textMuted} style={[styles.input, { minHeight: 80 }]} multiline value={prod.description} onChangeText={(v) => setProd({ ...prod, description: v })} />
+
+            {/* ===== OPTIONAL: ADVANCED ===== */}
+            <TouchableOpacity onPress={() => setShowAdvanced(!showAdvanced)} style={[{ flexDirection: 'row', alignItems: 'center', gap: 6, padding: 12, marginTop: 6, backgroundColor: colors.card, borderRadius: 10, borderWidth: 1, borderColor: colors.border }]}>
+              <Ionicons name={showAdvanced ? 'chevron-down' : 'chevron-forward'} size={16} color={colors.text} />
+              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>{isRTL ? 'حقول اختيارية (صورة، مخزون، تغذية...)' : 'Optional fields (image, stock, nutrition...)'}</Text>
+            </TouchableOpacity>
+
+            {showAdvanced && (
+              <View style={{ marginTop: 10 }}>
+                <TextInput testID="p-name-ar" placeholder={isRTL ? 'اسم المنتج (إنجليزي)' : 'Product name (Arabic)'} placeholderTextColor={colors.textMuted} style={styles.input} value={prod.name_ar} onChangeText={(v) => setProd({ ...prod, name_ar: v })} />
+                <TextInput testID="p-image" placeholder={t('imageUrl')} placeholderTextColor={colors.textMuted} style={styles.input} value={prod.image_url} onChangeText={(v) => setProd({ ...prod, image_url: v })} />
+                <TextInput testID="p-video" placeholder={t('videoUrl')} placeholderTextColor={colors.textMuted} style={styles.input} value={prod.video_url} onChangeText={(v) => setProd({ ...prod, video_url: v })} />
+                <View style={[styles.row2, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                  <TextInput testID="p-wholesale" placeholder={t('wholesalePrice')} keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.wholesale_price} onChangeText={(v) => setProd({ ...prod, wholesale_price: v })} />
+                  <TextInput testID="p-stock" placeholder={t('stock')} keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.stock} onChangeText={(v) => setProd({ ...prod, stock: v })} />
+                </View>
+                <TextInput testID="p-category" placeholder={isRTL ? 'الفئة (مثل: خضار، فواكه)' : 'Category (e.g. vegetables, fruits)'} placeholderTextColor={colors.textMuted} style={styles.input} value={prod.category} onChangeText={(v) => setProd({ ...prod, category: v })} />
+                <View style={[styles.row2, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                  <TextInput testID="p-cal" placeholder={`${t('calories')}/100g`} keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.calories_per_100g} onChangeText={(v) => setProd({ ...prod, calories_per_100g: v })} />
+                  <TextInput testID="p-grade" placeholder={`${t('qualityGrade')} 1-10`} keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.quality_grade} onChangeText={(v) => setProd({ ...prod, quality_grade: v })} />
+                </View>
+                <View style={[styles.row2, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                  <TextInput testID="p-protein" placeholder="Protein g" keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.protein_g} onChangeText={(v) => setProd({ ...prod, protein_g: v })} />
+                  <TextInput testID="p-carbs" placeholder="Carbs g" keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.carbs_g} onChangeText={(v) => setProd({ ...prod, carbs_g: v })} />
+                  <TextInput testID="p-fat" placeholder="Fat g" keyboardType="numeric" placeholderTextColor={colors.textMuted} style={[styles.input, { flex: 1 }]} value={prod.fat_g} onChangeText={(v) => setProd({ ...prod, fat_g: v })} />
+                </View>
+              </View>
+            )}
+
             <TouchableOpacity testID="submit-product" style={styles.btn} onPress={addProduct} disabled={submitting}>
-              <Text style={styles.btnTxt}>{submitting ? '...' : t('save')}</Text>
+              <Text style={styles.btnTxt}>{submitting ? '...' : (isRTL ? 'إرسال للمراجعة' : 'Submit for Review')}</Text>
             </TouchableOpacity>
           </>
         )}
