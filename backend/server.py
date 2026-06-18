@@ -355,7 +355,12 @@ class VendorPlanCreate(BaseModel):
 
 class VendorSubscribeRequest(BaseModel):
     plan_id: str
-    payment_method: Literal["online", "wallet"] = "online"
+    payment_method: Literal["online", "wallet", "card", "cod"] = "online"
+    # Optional card details (collected from UI). We never store the full PAN.
+    cardholder_name: Optional[str] = None
+    card_last4: Optional[str] = None
+    card_brand: Optional[str] = None
+    card_exp: Optional[str] = None
 
 # ============ SPONSORED ADS ============
 AdPlacement = Literal["home_hero", "home_featured", "category_top", "search_top"]
@@ -1103,6 +1108,12 @@ async def vendor_subscribe(data: VendorSubscribeRequest, user = Depends(get_curr
     vendor = await db.vendors.find_one({"owner_id": user["id"]}, {"_id": 0})
     if not vendor and user["role"] == "vendor":
         raise HTTPException(400, "Create your store first")
+    # Validate payment info (card payment requires card_last4 + cardholder_name)
+    if data.payment_method == "card":
+        if not data.card_last4 or not data.cardholder_name:
+            raise HTTPException(400, "Card details required (cardholder name + last 4 digits)")
+        if len(data.card_last4) != 4 or not data.card_last4.isdigit():
+            raise HTTPException(400, "Invalid card last 4 digits")
     # Compute expiry based on frequency
     freq_days = {"daily": 1, "weekly": 7, "monthly": 30, "yearly": 365}
     days = freq_days.get(plan["frequency"], 30)
@@ -1116,6 +1127,10 @@ async def vendor_subscribe(data: VendorSubscribeRequest, user = Depends(get_curr
         "max_products": plan["max_products"], "max_ads": plan["max_ads"],
         "featured_listing": plan["featured_listing"],
         "payment_method": data.payment_method, "status": "active",
+        "cardholder_name": data.cardholder_name,
+        "card_last4": data.card_last4,
+        "card_brand": data.card_brand,
+        "card_exp": data.card_exp,
         "started_at": datetime.now(timezone.utc).isoformat(),
         "expires_at": expires_at,
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -1128,6 +1143,18 @@ async def vendor_subscribe(data: VendorSubscribeRequest, user = Depends(get_curr
             "plan_expires_at": expires_at,
             "featured_listing": plan["featured_listing"],
         }})
+    # Notify admins about the new subscription
+    admins = await db.users.find({"role": "admin"}).to_list(50)
+    for adm in admins:
+        await db.notifications.insert_one({
+            "id": str(uuid.uuid4()), "user_id": adm["id"],
+            "type": "vendor_subscribed",
+            "title": "New vendor subscription",
+            "body": f"{(vendor or {}).get('name', user.get('full_name'))} subscribed to {plan['name']} (${plan['price']} {plan['frequency']}).",
+            "data": {"subscription_id": sub["id"], "vendor_id": (vendor or {}).get("id"), "plan_id": data.plan_id},
+            "read": False,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
     return sub
 
 @api.get("/vendor-plans/my")

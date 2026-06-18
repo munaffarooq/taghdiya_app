@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Alert } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Alert, Modal, TextInput, KeyboardAvoidingView, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
@@ -24,6 +24,11 @@ export default function VendorPlans() {
   const [myPlans, setMyPlans] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [subscribing, setSubscribing] = useState<string | null>(null);
+  // Payment modal state
+  const [paymentOpen, setPaymentOpen] = useState(false);
+  const [selectedPlan, setSelectedPlan] = useState<any>(null);
+  const [paymentMethod, setPaymentMethod] = useState<'card' | 'cod'>('card');
+  const [card, setCard] = useState({ holder: '', number: '', exp: '', cvv: '' });
 
   const load = async () => {
     setLoading(true);
@@ -40,26 +45,81 @@ export default function VendorPlans() {
 
   useEffect(() => { load(); }, [token]);
 
-  const subscribe = async (planId: string) => {
+  // Detect card brand from first digit (simplified)
+  const detectBrand = (num: string) => {
+    const n = (num || '').replace(/\s/g, '');
+    if (n.startsWith('4')) return 'Visa';
+    if (n.startsWith('5')) return 'Mastercard';
+    if (n.startsWith('3')) return 'Amex';
+    if (n.startsWith('6')) return 'Discover';
+    return 'Card';
+  };
+
+  const openPayment = (planId: string) => {
     if (!token) { router.push('/auth/login'); return; }
-    setSubscribing(planId);
+    const plan = plans.find(p => p.id === planId);
+    if (!plan) return;
+    setSelectedPlan(plan);
+    setPaymentMethod('card');
+    setCard({ holder: user?.full_name || '', number: '', exp: '', cvv: '' });
+    setPaymentOpen(true);
+  };
+
+  const confirmPayment = async () => {
+    if (!selectedPlan) return;
+    // Validate card if payment method is card
+    if (paymentMethod === 'card') {
+      const num = card.number.replace(/\s/g, '');
+      if (!card.holder.trim()) { Alert.alert(lang === 'ar' ? 'خطأ' : 'Error', lang === 'ar' ? 'الرجاء إدخال اسم حامل البطاقة' : 'Cardholder name required'); return; }
+      if (num.length < 13 || num.length > 19 || !/^\d+$/.test(num)) { Alert.alert(lang === 'ar' ? 'خطأ' : 'Error', lang === 'ar' ? 'رقم البطاقة غير صحيح' : 'Invalid card number'); return; }
+      if (!/^\d{2}\/\d{2}$/.test(card.exp)) { Alert.alert(lang === 'ar' ? 'خطأ' : 'Error', lang === 'ar' ? 'تاريخ الانتهاء MM/YY' : 'Expiry must be MM/YY'); return; }
+      if (!/^\d{3,4}$/.test(card.cvv)) { Alert.alert(lang === 'ar' ? 'خطأ' : 'Error', lang === 'ar' ? 'CVV غير صحيح' : 'Invalid CVV'); return; }
+    }
+    setSubscribing(selectedPlan.id);
     try {
+      const num = card.number.replace(/\s/g, '');
+      const body: any = {
+        plan_id: selectedPlan.id,
+        payment_method: paymentMethod,
+      };
+      if (paymentMethod === 'card') {
+        body.cardholder_name = card.holder.trim();
+        body.card_last4 = num.slice(-4);
+        body.card_brand = detectBrand(num);
+        body.card_exp = card.exp;
+      }
       const r = await fetch(`${API}/api/vendor-plans/subscribe`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ plan_id: planId, payment_method: 'online' })
+        body: JSON.stringify(body)
       });
       if (r.ok) {
-        Alert.alert(lang === 'ar' ? 'تم الاشتراك بنجاح' : 'Subscribed', lang === 'ar' ? 'تم تفعيل الخطة' : 'Plan activated');
+        setPaymentOpen(false);
+        Alert.alert(
+          lang === 'ar' ? '✅ تم الاشتراك بنجاح' : '✅ Subscribed Successfully',
+          lang === 'ar' ? 'تم تفعيل خطتك. يمكنك الآن إضافة المنتجات. (سيتم إخطار الأدمن للمراجعة)' : 'Plan activated. You can now add products. (Admin has been notified for review)',
+          [{ text: lang === 'ar' ? 'إضافة منتج' : 'Add Product', onPress: () => router.replace('/vendor-dashboard') },
+           { text: lang === 'ar' ? 'حسناً' : 'OK' }]
+        );
         load();
       } else {
         const err = await r.json();
-        Alert.alert(lang === 'ar' ? 'خطأ' : 'Error', err.detail || 'Failed');
+        Alert.alert(lang === 'ar' ? 'خطأ في الدفع' : 'Payment Error', err.detail || 'Failed');
       }
     } catch (e: any) {
       Alert.alert('Error', e.message || 'Network error');
     }
     setSubscribing(null);
+  };
+
+  const formatCardNumber = (v: string) => {
+    const digits = v.replace(/\D/g, '').slice(0, 19);
+    return digits.replace(/(.{4})/g, '$1 ').trim();
+  };
+  const formatExp = (v: string) => {
+    const d = v.replace(/\D/g, '').slice(0, 4);
+    if (d.length <= 2) return d;
+    return `${d.slice(0, 2)}/${d.slice(2)}`;
   };
 
   const activeSub = myPlans.find(p => p.status === 'active');
@@ -122,7 +182,7 @@ export default function VendorPlans() {
                 </View>
                 <TouchableOpacity testID={`subscribe-${p.tier}`} style={[styles.subBtn, meta.popular && { backgroundColor: colors.primary }]}
                   disabled={subscribing === p.id}
-                  onPress={() => subscribe(p.id)}>
+                  onPress={() => openPayment(p.id)}>
                   <Text style={[styles.subBtnTxt, meta.popular && { color: colors.primaryText }]}>
                     {subscribing === p.id ? '...' : activeSub ? t('upgrade') : t('subscribeNow')}
                   </Text>
@@ -132,6 +192,122 @@ export default function VendorPlans() {
           })
         }
       </ScrollView>
+
+      {/* === Payment Modal === */}
+      <Modal visible={paymentOpen} animationType="slide" transparent onRequestClose={() => setPaymentOpen(false)}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.modalRoot}>
+          <View style={styles.modalCard}>
+            <ScrollView showsVerticalScrollIndicator={false}>
+              <View style={[{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }]}>
+                <Text style={styles.modalTitle}>{lang === 'ar' ? '💳 الدفع والاشتراك' : '💳 Payment & Subscribe'}</Text>
+                <TouchableOpacity onPress={() => setPaymentOpen(false)} style={styles.closeBtn} testID="close-payment">
+                  <Ionicons name="close" size={22} color={colors.text} />
+                </TouchableOpacity>
+              </View>
+
+              {selectedPlan && (
+                <View style={styles.planSummary}>
+                  <Text style={styles.summaryName}>{lang === 'ar' ? selectedPlan.name_ar : selectedPlan.name}</Text>
+                  <View style={[{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'baseline', gap: 4, marginTop: 6 }]}>
+                    <Text style={styles.summaryPrice}>${selectedPlan.price}</Text>
+                    <Text style={styles.summaryFreq}>/{selectedPlan.frequency}</Text>
+                  </View>
+                </View>
+              )}
+
+              <Text style={styles.modalSection}>{lang === 'ar' ? 'طريقة الدفع' : 'Payment Method'}</Text>
+              <View style={[{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 8, marginBottom: 14 }]}>
+                <TouchableOpacity testID="pm-card" style={[styles.pmBtn, paymentMethod === 'card' && styles.pmBtnActive]} onPress={() => setPaymentMethod('card')}>
+                  <Ionicons name="card" size={18} color={paymentMethod === 'card' ? colors.primaryText : colors.text} />
+                  <Text style={[styles.pmTxt, paymentMethod === 'card' && { color: colors.primaryText }]}>{lang === 'ar' ? 'بطاقة بنكية' : 'Credit/Debit Card'}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity testID="pm-cod" style={[styles.pmBtn, paymentMethod === 'cod' && styles.pmBtnActive]} onPress={() => setPaymentMethod('cod')}>
+                  <Ionicons name="cash" size={18} color={paymentMethod === 'cod' ? colors.primaryText : colors.text} />
+                  <Text style={[styles.pmTxt, paymentMethod === 'cod' && { color: colors.primaryText }]}>{lang === 'ar' ? 'تحصيل / تحويل' : 'Cash / Transfer'}</Text>
+                </TouchableOpacity>
+              </View>
+
+              {paymentMethod === 'card' && (
+                <View>
+                  <Text style={styles.lbl}>{lang === 'ar' ? 'اسم حامل البطاقة' : 'Cardholder Name'}</Text>
+                  <TextInput
+                    testID="card-holder"
+                    placeholder={lang === 'ar' ? 'الاسم كما يظهر على البطاقة' : 'Name on card'}
+                    placeholderTextColor={colors.textMuted}
+                    value={card.holder}
+                    onChangeText={(v) => setCard({ ...card, holder: v })}
+                    style={styles.input}
+                    autoCapitalize="words"
+                  />
+
+                  <Text style={styles.lbl}>{lang === 'ar' ? 'رقم البطاقة' : 'Card Number'}</Text>
+                  <TextInput
+                    testID="card-number"
+                    placeholder="1234 5678 9012 3456"
+                    placeholderTextColor={colors.textMuted}
+                    value={card.number}
+                    onChangeText={(v) => setCard({ ...card, number: formatCardNumber(v) })}
+                    keyboardType="number-pad"
+                    style={styles.input}
+                    maxLength={23}
+                  />
+
+                  <View style={[{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 10 }]}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.lbl}>{lang === 'ar' ? 'انتهاء (MM/YY)' : 'Expiry (MM/YY)'}</Text>
+                      <TextInput
+                        testID="card-exp"
+                        placeholder="12/27"
+                        placeholderTextColor={colors.textMuted}
+                        value={card.exp}
+                        onChangeText={(v) => setCard({ ...card, exp: formatExp(v) })}
+                        keyboardType="number-pad"
+                        maxLength={5}
+                        style={styles.input}
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.lbl}>CVV</Text>
+                      <TextInput
+                        testID="card-cvv"
+                        placeholder="123"
+                        placeholderTextColor={colors.textMuted}
+                        value={card.cvv}
+                        onChangeText={(v) => setCard({ ...card, cvv: v.replace(/\D/g, '').slice(0, 4) })}
+                        keyboardType="number-pad"
+                        maxLength={4}
+                        secureTextEntry
+                        style={styles.input}
+                      />
+                    </View>
+                  </View>
+
+                  <View style={[styles.secureNote, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                    <Ionicons name="lock-closed" size={12} color={colors.primary} />
+                    <Text style={styles.secureTxt}>{lang === 'ar' ? 'لن نقوم بحفظ كامل رقم البطاقة. آخر 4 أرقام فقط.' : 'We never store the full card number. Only the last 4 digits.'}</Text>
+                  </View>
+                </View>
+              )}
+
+              {paymentMethod === 'cod' && (
+                <View style={styles.codBox}>
+                  <Ionicons name="information-circle" size={16} color={colors.accent} />
+                  <Text style={styles.codTxt}>{lang === 'ar' ? 'سيتم تأكيد الدفع يدوياً من الأدمن. قد يستغرق التفعيل بعض الوقت.' : 'Payment will be confirmed manually by admin. Activation may take some time.'}</Text>
+                </View>
+              )}
+
+              <TouchableOpacity testID="confirm-payment" style={styles.payBtn} onPress={confirmPayment} disabled={!!subscribing}>
+                {subscribing ? <ActivityIndicator color={colors.primaryText} /> : (
+                  <>
+                    <Ionicons name="checkmark-circle" size={18} color={colors.primaryText} />
+                    <Text style={styles.payBtnTxt}>{lang === 'ar' ? `ادفع $${selectedPlan?.price || ''} واشترك` : `Pay $${selectedPlan?.price || ''} & Subscribe`}</Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -159,4 +335,25 @@ const styles = StyleSheet.create({
   feature: { color: colors.text, fontSize: 12 },
   subBtn: { backgroundColor: colors.cardHi, padding: 12, borderRadius: radius.md, alignItems: 'center' },
   subBtnTxt: { color: colors.text, fontWeight: '800', fontSize: 14 },
+  // Payment modal
+  modalRoot: { flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'flex-end' },
+  modalCard: { backgroundColor: colors.bg, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: space.lg, maxHeight: '92%', borderTopWidth: 1, borderColor: colors.border },
+  modalTitle: { color: colors.text, fontSize: 18, fontWeight: '900' },
+  closeBtn: { width: 34, height: 34, borderRadius: 12, backgroundColor: colors.card, alignItems: 'center', justifyContent: 'center' },
+  modalSection: { color: colors.text, fontSize: 13, fontWeight: '800', marginTop: 6, marginBottom: 8 },
+  planSummary: { backgroundColor: colors.card, padding: space.md, borderRadius: radius.md, borderWidth: 1, borderColor: colors.primary + '55', marginBottom: 14 },
+  summaryName: { color: colors.text, fontSize: 15, fontWeight: '800' },
+  summaryPrice: { color: colors.primary, fontSize: 22, fontWeight: '900' },
+  summaryFreq: { color: colors.textDim, fontSize: 12 },
+  pmBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: colors.card, padding: 12, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border },
+  pmBtnActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  pmTxt: { color: colors.text, fontSize: 12, fontWeight: '800' },
+  lbl: { color: colors.textDim, fontSize: 11, marginBottom: 4, marginTop: 6, fontWeight: '700' },
+  input: { backgroundColor: colors.card, color: colors.text, padding: 12, borderRadius: radius.md, fontSize: 14, borderWidth: 1, borderColor: colors.border },
+  secureNote: { alignItems: 'center', gap: 6, marginTop: 12, padding: 10, backgroundColor: colors.primary + '10', borderRadius: radius.md },
+  secureTxt: { color: colors.primary, fontSize: 10, fontWeight: '700', flex: 1 },
+  codBox: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, padding: 12, backgroundColor: colors.accent + '15', borderRadius: radius.md, borderWidth: 1, borderColor: colors.accent + '44' },
+  codTxt: { color: colors.text, fontSize: 12, flex: 1, lineHeight: 17 },
+  payBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: colors.primary, padding: 16, borderRadius: radius.full, marginTop: 18 },
+  payBtnTxt: { color: colors.primaryText, fontWeight: '900', fontSize: 15 },
 });

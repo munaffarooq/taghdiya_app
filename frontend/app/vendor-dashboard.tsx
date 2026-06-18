@@ -2,7 +2,7 @@
 import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput, Alert, ActivityIndicator, Image } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useI18n } from '../src/i18n';
 import { useAuth } from '../src/auth';
@@ -14,6 +14,7 @@ const VTYPES = ['store', 'bakery', 'supermarket', 'farm'];
 
 export default function VendorDashboard() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ action?: string }>();
   const { t, isRTL, lang } = useI18n();
   const { user, api } = useAuth();
   const guard = useAuthGuard({ roles: ['vendor', 'admin'] });
@@ -45,6 +46,10 @@ export default function VendorDashboard() {
         // Vendor sees ALL their products including pending / rejected ones
         const ps = await api(`/products?vendor_id=${vs[0].id}&include_pending=true`);
         setProducts(ps);
+        // Auto-open add-product if requested via query param
+        if (params?.action === 'add-product') {
+          setMode('add-product');
+        }
       }
     } catch {}
     setLoading(false);

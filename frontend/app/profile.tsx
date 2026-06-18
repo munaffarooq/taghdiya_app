@@ -10,12 +10,26 @@ import { colors, radius, space } from '../src/theme';
 
 export default function Profile() {
   const router = useRouter();
-  const { t, isRTL } = useI18n();
+  const { t, isRTL, lang } = useI18n();
   const { user, logout, api } = useAuth();
   const guard = useAuthGuard();
   const [orders, setOrders] = useState<any[]>([]);
+  const [activeSub, setActiveSub] = useState<any>(null);
+  const [myVendor, setMyVendor] = useState<any>(null);
 
-  useEffect(() => { if (guard.ready && user) api('/my/orders').then(setOrders).catch(() => {}); }, [guard.ready, user]);
+  useEffect(() => {
+    if (!guard.ready || !user) return;
+    api('/my/orders').then(setOrders).catch(() => {});
+    if (user.role === 'vendor' || user.role === 'admin') {
+      api('/vendor-plans/my').then((subs: any[]) => {
+        const a = (subs || []).find((s: any) => s.status === 'active');
+        setActiveSub(a || null);
+      }).catch(() => {});
+      api('/my/vendors').then((vs: any[]) => {
+        if (vs && vs.length > 0) setMyVendor(vs[0]);
+      }).catch(() => {});
+    }
+  }, [guard.ready, user]);
 
   if (!user) return null;
 
@@ -41,6 +55,64 @@ export default function Profile() {
             <Text style={styles.linkTxt}>{t('adminDashboard')}</Text>
             <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={18} color={colors.textDim} />
           </TouchableOpacity>
+        )}
+
+        {(user.role === 'vendor' || user.role === 'admin') && (
+          <>
+            <Text style={styles.section}>{lang === 'ar' ? 'إدارة متجري' : 'My Store Management'}</Text>
+
+            {/* Subscription status banner */}
+            <View style={[styles.subBanner, { borderColor: activeSub ? colors.primary + '55' : '#D87B7B55', backgroundColor: (activeSub ? colors.primary : '#D87B7B') + '15' }]}>
+              <Ionicons name={activeSub ? 'checkmark-circle' : 'alert-circle'} size={22} color={activeSub ? colors.primary : '#D87B7B'} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.subBannerTxt, { color: activeSub ? colors.primary : '#D87B7B' }]}>
+                  {activeSub
+                    ? (lang === 'ar' ? `خطة ${activeSub.plan_name_ar || activeSub.plan_name} نشطة` : `${activeSub.plan_name} plan active`)
+                    : (lang === 'ar' ? 'لا يوجد اشتراك نشط — لإضافة منتجات، اشترك أولاً' : 'No active subscription — subscribe to add products')}
+                </Text>
+                {activeSub ? <Text style={styles.subBannerMeta}>{lang === 'ar' ? 'ينتهي:' : 'Expires:'} {new Date(activeSub.expires_at).toLocaleDateString()}</Text> : null}
+              </View>
+            </View>
+
+            <TouchableOpacity testID="goto-vendor-dashboard" style={styles.linkRow} onPress={() => router.push('/vendor-dashboard')}>
+              <Ionicons name="storefront" size={22} color={colors.primary} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.linkTxt}>{myVendor ? (lang === 'ar' ? 'منتجاتي (إضافة / تعديل)' : 'My Products (Add / Edit)') : t('createStore')}</Text>
+                <Text style={styles.linkSub}>{lang === 'ar' ? 'إدارة المنتجات والمتجر' : 'Manage products and store'}</Text>
+              </View>
+              <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={18} color={colors.textDim} />
+            </TouchableOpacity>
+
+            <TouchableOpacity testID="goto-add-product" style={styles.linkRow} onPress={() => {
+              if (!activeSub) {
+                router.push('/vendor-plans');
+              } else {
+                router.push('/vendor-dashboard?action=add-product' as any);
+              }
+            }}>
+              <Ionicons name="add-circle" size={22} color={colors.accent} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.linkTxt}>{lang === 'ar' ? '➕ إضافة منتج جديد' : '➕ Add New Product'}</Text>
+                <Text style={styles.linkSub}>{activeSub ? (lang === 'ar' ? 'يتطلب موافقة الأدمن' : 'Requires admin approval') : (lang === 'ar' ? '⚠️ يتطلب اشتراك نشط' : '⚠️ Active subscription required')}</Text>
+              </View>
+              <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={18} color={colors.textDim} />
+            </TouchableOpacity>
+
+            <TouchableOpacity testID="goto-vendor-plans" style={styles.linkRow} onPress={() => router.push('/vendor-plans')}>
+              <Ionicons name="diamond" size={22} color="#E8B86C" />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.linkTxt}>{activeSub ? (lang === 'ar' ? 'اشتراكي / ترقية' : 'My Subscription / Upgrade') : (lang === 'ar' ? 'اشترك في باقة' : 'Subscribe to a Plan')}</Text>
+                <Text style={styles.linkSub}>{lang === 'ar' ? 'الدفع والاشتراكات' : 'Payment & subscription plans'}</Text>
+              </View>
+              <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={18} color={colors.textDim} />
+            </TouchableOpacity>
+
+            <TouchableOpacity testID="goto-notifications" style={styles.linkRow} onPress={() => router.push('/notifications')}>
+              <Ionicons name="notifications" size={22} color="#7BBED8" />
+              <Text style={styles.linkTxt}>{t('notifications')}</Text>
+              <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={18} color={colors.textDim} />
+            </TouchableOpacity>
+          </>
         )}
 
         <Text style={styles.section}>{t('myOrders')} ({orders.length})</Text>
@@ -75,8 +147,12 @@ const styles = StyleSheet.create({
   userMeta: { color: colors.textDim, fontSize: 13, marginTop: 2 },
   roleBadge: { marginTop: 10, backgroundColor: colors.cardHi, paddingHorizontal: 12, paddingVertical: 4, borderRadius: radius.full },
   roleTxt: { color: colors.primary, fontSize: 11, fontWeight: '800', letterSpacing: 1 },
-  linkRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: colors.card, padding: space.md, borderRadius: radius.md, marginTop: space.md, gap: 10 },
+  linkRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: colors.card, padding: space.md, borderRadius: radius.md, marginTop: space.sm, gap: 10 },
   linkTxt: { color: colors.text, fontSize: 15, fontWeight: '700', flex: 1 },
+  linkSub: { color: colors.textDim, fontSize: 11, marginTop: 2 },
+  subBanner: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: space.md, borderRadius: radius.md, borderWidth: 1, marginBottom: space.sm },
+  subBannerTxt: { fontSize: 13, fontWeight: '800' },
+  subBannerMeta: { color: colors.textDim, fontSize: 11, marginTop: 2 },
   section: { color: colors.text, fontSize: 16, fontWeight: '800', marginTop: space.lg, marginBottom: space.sm },
   orderCard: { backgroundColor: colors.card, padding: space.md, borderRadius: radius.md, marginBottom: 8 },
   orderId: { color: colors.text, fontWeight: '700', fontSize: 13 },
