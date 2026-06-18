@@ -1,28 +1,22 @@
 # Test Credentials — Tayyib Platform
 
 ## Standard accounts
-- **Admin**:    admin@tayyib.com / Admin@2026  → lands on /admin
-- **Vendor**:   vendor@tayyib.com / Vendor@2026 → lands on /vendor-dashboard
-- **Customer**: customer@tayyib.com / Customer@2026 → lands on /marketplace (Public Page)
-- **Delivery**: delivery@tayyib.com / Delivery@2026 → lands on /delivery-dashboard
+- **Admin**:    admin@tayyib.com / Admin@2026  → after login → /admin
+- **Vendor**:   vendor@tayyib.com / Vendor@2026 → after login → /marketplace (Public Page)
+- **Customer**: customer@tayyib.com / Customer@2026 → after login → /marketplace
+- **Delivery**: delivery@tayyib.com / Delivery@2026 → after login → /delivery-dashboard
 
-## Login redirect behavior
-- After successful login, users are redirected by role:
-  - admin → /admin
-  - vendor → /vendor-dashboard
-  - delivery → /delivery-dashboard
-  - customer / others → /marketplace (Public Page)
+## Login redirect (UPDATED)
+- admin → /admin
+- delivery → /delivery-dashboard
+- vendor AND customer (and all other roles) → /marketplace (Public Page)
 
-## Vendor product gating
-- Vendor MUST have an active subscription to add products (HTTP 402 otherwise)
-- Vendor MUST be admin-approved (status='approved')
-- Each product is submitted as 'pending' for admin approval
-- Admin can globally pause ALL subscriptions from /admin → 💼 Vendor Subs tab
+## Vendor product management
+- Vendor sees ALL their products (including pending/rejected) on /vendor-dashboard
+- Each product card shows: image, name, price, stock, status badge (Published/Pending/Rejected), edit button, delete button
+- Edit re-submits product for admin approval (status → pending)
+- Adding products requires active subscription (HTTP 402 otherwise)
 
-## Admin controls
-- /admin → ⏳ Pending Vendors / Pending Products (approve/reject)
-- /admin → 🎟️ Coupons (create + broadcast via in-app notification)
-- /admin → 💼 Vendor Subs (per-sub pause/resume + platform-wide kill switch)
-
-## Test coupon
-- WELCOME20: 20% off, min $50, audience=customers
+## Test data
+- Coupon: WELCOME20 (20% off, min $50, audience=customers)
+- Vendor: Olive Grove Farm (3 products: Olive Oil, Apples, Pomegranate)

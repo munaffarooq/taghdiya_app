@@ -19,10 +19,10 @@ export default function Login() {
     setLoading(true);
     try {
       const u = await login(email, password);
-      // Admins / vendors / delivery go to their dashboard; everyone else lands on the Public Page
       const role = (u && u.role) || '';
+      // Admin / Delivery → their dashboards
+      // Vendor / Customer / others → Public Page (marketplace)
       if (role === 'admin') router.replace('/admin');
-      else if (role === 'vendor') router.replace('/vendor-dashboard');
       else if (role === 'delivery') router.replace('/delivery-dashboard');
       else router.replace('/marketplace');
     }

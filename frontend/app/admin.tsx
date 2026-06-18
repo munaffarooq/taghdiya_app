@@ -280,7 +280,7 @@ export default function Admin() {
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
       <AppHeader title={lang === 'ar' ? 'لوحة الإدارة' : 'Admin Dashboard'} showBack />
 
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, maxHeight: 56 }}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, height: 56 }}
         contentContainerStyle={{ paddingHorizontal: space.lg, gap: 8, paddingVertical: 8 }}>
         {TABS.map((x: any) => (
           <TouchableOpacity key={x.k} testID={`tab-${x.k}`} style={[styles.tab, tab === x.k && styles.tabActive]} onPress={() => setTab(x.k)}>

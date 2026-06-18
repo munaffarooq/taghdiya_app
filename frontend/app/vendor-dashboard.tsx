@@ -26,6 +26,7 @@ export default function VendorDashboard() {
   const [store, setStore] = useState({ name: '', name_ar: '', type: 'store', description: '', city: '', country: '', cover_url: '', logo_url: '', video_url: '' });
   // Product form
   const [prod, setProd] = useState({ name: '', name_ar: '', retail_price: '', wholesale_price: '', wholesale_min_qty: '10', stock: '100', calories_per_100g: '0', protein_g: '0', carbs_g: '0', fat_g: '0', quality_grade: '8', category: '', image_url: '', video_url: '', description: '' });
+  const [editingProductId, setEditingProductId] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
@@ -41,7 +42,8 @@ export default function VendorDashboard() {
       const vs = await api('/my/vendors');
       if (vs.length > 0) {
         setMyVendor(vs[0]);
-        const ps = await api(`/products?vendor_id=${vs[0].id}`);
+        // Vendor sees ALL their products including pending / rejected ones
+        const ps = await api(`/products?vendor_id=${vs[0].id}&include_pending=true`);
         setProducts(ps);
       }
     } catch {}
@@ -74,10 +76,13 @@ export default function VendorDashboard() {
         fat_g: parseFloat(prod.fat_g) || 0,
         quality_grade: parseInt(prod.quality_grade) || 5,
       };
-      await api('/products', { method: 'POST', body: payload });
+      await (editingProductId
+        ? api(`/products/${editingProductId}`, { method: 'PUT', body: payload })
+        : api('/products', { method: 'POST', body: payload }));
       setProd({ ...prod, name: '', name_ar: '', retail_price: '', wholesale_price: '', image_url: '', description: '' });
+      setEditingProductId(null);
       setMode('overview'); load();
-      Alert.alert('✓', 'Product added');
+      Alert.alert('✓', editingProductId ? (isRTL ? 'تم تحديث المنتج، يحتاج موافقة الأدمن' : 'Product updated, awaiting admin approval') : (isRTL ? 'تم إرسال المنتج للمراجعة' : 'Product submitted for review'));
     } catch (e: any) {
       const msg = String(e?.message || e || '');
       if (msg.includes('subscription') || msg.includes('Active subscription') || msg.includes('402') || msg.includes('Payment Required')) {
@@ -106,7 +111,7 @@ export default function VendorDashboard() {
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
       <View style={[styles.header, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-        <TouchableOpacity testID="back-btn" onPress={() => mode === 'overview' ? router.back() : setMode('overview')} style={styles.iconBtn}><Ionicons name={isRTL ? 'chevron-forward' : 'chevron-back'} size={22} color={colors.text} /></TouchableOpacity>
+        <TouchableOpacity testID="back-btn" onPress={() => { if (mode === 'overview') router.back(); else { setEditingProductId(null); setMode('overview'); } }} style={styles.iconBtn}><Ionicons name={isRTL ? 'chevron-forward' : 'chevron-back'} size={22} color={colors.text} /></TouchableOpacity>
         <Text style={styles.title}>{t('vendorDashboard')}</Text><View style={{ width: 40 }} />
       </View>
 
@@ -161,18 +166,53 @@ export default function VendorDashboard() {
                   </TouchableOpacity>
                 </View>
 
-                {products.map((p: any) => (
-                  <View key={p.id} style={[styles.pRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]} testID={`my-product-${p.id}`}>
-                    <Image source={{ uri: p.image_url }} style={styles.pImg} />
-                    <View style={{ flex: 1, padding: 10 }}>
-                      <Text style={styles.pName}>{p.name}</Text>
-                      <Text style={styles.pMeta}>${p.retail_price} • Stock: {p.stock}</Text>
-                    </View>
-                    <TouchableOpacity testID={`del-${p.id}`} onPress={() => removeProduct(p.id)} style={{ padding: 10 }}>
-                      <Ionicons name="trash" size={16} color={colors.danger} />
-                    </TouchableOpacity>
+                {products.length === 0 && (
+                  <View style={{ backgroundColor: colors.card, padding: 24, borderRadius: 12, alignItems: 'center', marginTop: 12, borderWidth: 1, borderColor: colors.border, borderStyle: 'dashed' }}>
+                    <Ionicons name="cube-outline" size={42} color={colors.textMuted} />
+                    <Text style={{ color: colors.textDim, marginTop: 8, fontSize: 13, fontWeight: '700' }}>
+                      {isRTL ? 'لا توجد منتجات بعد. أضف أول منتج لك!' : 'No products yet. Add your first one!'}
+                    </Text>
                   </View>
-                ))}
+                )}
+                {products.map((p: any) => {
+                  const status = p.approval_status || 'approved';
+                  const statusColor = status === 'approved' ? colors.primary : (status === 'pending' ? colors.accent : '#D87B7B');
+                  const statusLabel = status === 'approved' ? (isRTL ? 'منشور' : 'Published')
+                                    : status === 'pending' ? (isRTL ? '⏳ قيد المراجعة' : '⏳ Pending review')
+                                    : (isRTL ? '✗ مرفوض' : '✗ Rejected');
+                  return (
+                    <View key={p.id} style={[styles.pRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]} testID={`my-product-${p.id}`}>
+                      {p.image_url ? <Image source={{ uri: p.image_url }} style={styles.pImg} />
+                                   : <View style={[styles.pImg, { alignItems: 'center', justifyContent: 'center' }]}><Ionicons name="image" size={22} color={colors.textDim} /></View>}
+                      <View style={{ flex: 1, padding: 10 }}>
+                        <Text style={styles.pName} numberOfLines={1}>{p.name}</Text>
+                        <Text style={styles.pMeta}>${p.retail_price} • Stock: {p.stock}</Text>
+                        <View style={[{ alignSelf: 'flex-start', backgroundColor: statusColor + '22', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, marginTop: 4 }]}>
+                          <Text style={{ color: statusColor, fontSize: 10, fontWeight: '900' }}>{statusLabel}</Text>
+                        </View>
+                        {p.approval_note ? <Text style={[styles.pMeta, { color: '#D87B7B', marginTop: 4, fontSize: 10 }]} numberOfLines={2}>📝 {p.approval_note}</Text> : null}
+                      </View>
+                      <View style={[{ gap: 4, padding: 6 }]}>
+                        <TouchableOpacity testID={`edit-${p.id}`} onPress={() => { setProd({
+                          name: p.name || '', name_ar: p.name_ar || '',
+                          retail_price: String(p.retail_price || ''), wholesale_price: String(p.wholesale_price || ''),
+                          wholesale_min_qty: String(p.wholesale_min_qty || 10), stock: String(p.stock || 0),
+                          calories_per_100g: String(p.calories_per_100g || 0), protein_g: String(p.protein_g || 0),
+                          carbs_g: String(p.carbs_g || 0), fat_g: String(p.fat_g || 0),
+                          quality_grade: String(p.quality_grade || 8), category: p.category || '',
+                          image_url: p.image_url || '', video_url: p.video_url || '',
+                          description: p.description || ''
+                        }); setEditingProductId(p.id); setMode('add-product'); }}
+                          style={[{ width: 32, height: 32, borderRadius: 8, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' }]}>
+                          <Ionicons name="pencil" size={14} color={colors.primary} />
+                        </TouchableOpacity>
+                        <TouchableOpacity testID={`del-${p.id}`} onPress={() => removeProduct(p.id)} style={[{ width: 32, height: 32, borderRadius: 8, backgroundColor: colors.card, borderWidth: 1, borderColor: '#D87B7B', alignItems: 'center', justifyContent: 'center' }]}>
+                          <Ionicons name="trash" size={14} color={'#D87B7B'} />
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  );
+                })}
               </>
             )}
           </>
@@ -200,7 +240,7 @@ export default function VendorDashboard() {
           </>
         ) : (
           <>
-            <Text style={styles.section}>{t('addProduct')}</Text>
+            <Text style={styles.section}>{editingProductId ? (isRTL ? 'تعديل منتج' : 'Edit Product') : t('addProduct')}</Text>
             <View style={{ backgroundColor: colors.primary + '15', padding: 10, borderRadius: 10, marginBottom: 14, borderWidth: 1, borderColor: colors.primary + '44' }}>
               <Text style={{ color: colors.primary, fontSize: 11, fontWeight: '700' }}>
                 {isRTL ? '⏳ سيقوم الأدمن بمراجعة المنتج قبل النشر' : '⏳ Admin will review your product before it goes live'}
