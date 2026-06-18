@@ -52,8 +52,13 @@ export default function PaymentResult() {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!r.ok) {
+        // 5xx errors: retry silently; 4xx errors: surface
+        if (r.status >= 500) {
+          timerRef.current = setTimeout(pollStatus, POLL_MS);
+          return;
+        }
         const err = await r.json().catch(() => ({}));
-        setError(err.detail || 'Status check failed');
+        setError(err.detail || `Status check failed (${r.status})`);
         setState('error');
         return;
       }
@@ -70,7 +75,7 @@ export default function PaymentResult() {
       // Still pending — poll again
       timerRef.current = setTimeout(pollStatus, POLL_MS);
     } catch (e: any) {
-      setError(e.message || 'Network error');
+      // Network error — retry silently
       timerRef.current = setTimeout(pollStatus, POLL_MS);
     }
   };

@@ -1,0 +1,40 @@
+{
+  "summary": "Backend regression PASS: 14/14 pytest (100%). The critical bug from iteration_1 is FIXED. GET /api/payments/checkout/status/{session_id} no longer returns 500 when the Emergent Stripe proxy GET fails; it now resiliently falls back to the DB tx state and returns 200 with the required body shape {session_id, status, payment_status, amount_total, currency, kind, reference_id}. Authorization is properly enforced: 401 without auth, 403 when polling another user's tx, admin can poll any tx, 404 for unknown session_ids (DB lookup first). Backend logs confirm the upstream Stripe 404 is caught and logged as WARNING ('Stripe status upstream error (returning DB state)'). Coupon broadcast still returns 200 with email.configured=false, and POST /api/orders with payment_method=online still returns checkout_url to checkout.stripe.com.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {
+        "endpoint": "POST /api/webhooks/stripe",
+        "issue": "Still returns 400 on invalid signature (not 200). Defensible behavior; only flagged again for completeness — not part of this iteration's fix scope."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/conftest.py",
+    "/app/backend/tests/test_payments_and_smtp.py",
+    "/app/test_reports/pytest/iteration_2_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py:2736-2804 — get_checkout_status fix is clean: DB lookup first (404 if missing), ownership/admin gate (403), short-circuit if DB.status=='paid', upstream call wrapped in try/except returning DB state with logged WARNING. Matches the spec exactly.",
+    "server.py:2799 — amount_total is always coerced to int cents using int(round(amount*100)); good. Returns 0 if tx.amount missing — acceptable for unpaid pending state."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_payments_and_smtp.py (expanded TestCheckoutStatus to 5 cases covering 200/404/403/401 + admin)"
+  ],
+  "success_rate": {
+    "backend": "100% (14/14 focused regression suite)",
+    "frontend": "not tested this iteration (per request)"
+  },
+  "seed_data_creation": "No new seed data this iteration. Test-created TEST_zero vendor plan persists from iteration_1 (no delete endpoint).",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Critical Stripe checkout status bug is RESOLVED. The endpoint is now resilient to upstream proxy failures; FE /payment-result polling will continue to receive 200 responses with DB state until the webhook updates status to 'paid'. Tests live in /app/backend/tests/test_payments_and_smtp.py with conftest.py providing admin/vendor/customer login fixtures from /app/memory/test_credentials.md.",
+  "rca_of_issue": "FIXED. Previous RCA (iteration_1): GET on Emergent Stripe proxy returns 404 even for sessions it just created via POST. Fix (server.py:2736-2804): re-ordered to (1) DB lookup first, (2) ownership check, (3) try upstream — but on any exception, swallow it as WARNING and respond with DB-only state at HTTP 200. Verified by pytest: status=open/payment_status=unpaid is returned for a session whose upstream GET 404s, and backend log shows the expected 'Stripe status upstream error (returning DB state)' warning."
+}

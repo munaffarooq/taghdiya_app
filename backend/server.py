@@ -2735,41 +2735,70 @@ async def create_checkout_session(payload: CheckoutCreateRequest, request: Reque
 
 @api.get("/payments/checkout/status/{session_id}")
 async def get_checkout_status(session_id: str, request: Request, user = Depends(get_current_user)):
-    """Poll a checkout session status and finalize the linked record on success."""
-    client = _stripe_client(request)
-    if client is None:
-        raise HTTPException(503, "Stripe not configured")
-    try:
-        status = await client.get_checkout_status(session_id)
-    except Exception as e:
-        raise HTTPException(500, f"Status check failed: {str(e)[:120]}")
-
+    """Poll a checkout session status. Resilient to upstream errors:
+    - First, check our local DB tx (source of truth, updated by webhook).
+    - Then, attempt to refresh from Stripe; if upstream fails, return DB state.
+    """
     tx = await db.payment_transactions.find_one({"session_id": session_id}, {"_id": 0})
     if not tx:
         raise HTTPException(404, "Transaction not found")
+    # Only the owner or admin can poll
+    if tx.get("user_id") != user["id"] and user["role"] != "admin":
+        raise HTTPException(403, "Not your transaction")
 
-    # Update transaction record (idempotent)
-    new_status = "paid" if status.payment_status == "paid" else status.status
-    if tx.get("status") != "paid" and new_status == "paid":
-        await db.payment_transactions.update_one(
-            {"session_id": session_id},
-            {"$set": {"status": "paid", "paid_at": datetime.now(timezone.utc).isoformat(),
-                      "stripe_status": status.status, "payment_status": status.payment_status}}
-        )
-        await _finalize_payment(tx)
-    else:
-        await db.payment_transactions.update_one(
-            {"session_id": session_id},
-            {"$set": {"stripe_status": status.status, "payment_status": status.payment_status}}
-        )
+    # If already paid in DB (webhook fired), return immediately
+    if tx.get("status") == "paid":
+        return {
+            "session_id": session_id,
+            "status": "complete",
+            "payment_status": "paid",
+            "amount_total": int(round(float(tx.get("amount", 0)) * 100)),
+            "currency": tx.get("currency", "usd"),
+            "metadata": tx.get("metadata", {}),
+            "kind": tx.get("kind"),
+            "reference_id": tx.get("reference_id"),
+        }
+
+    # Try to refresh from Stripe — gracefully handle upstream errors
+    client = _stripe_client(request)
+    upstream_status = None
+    upstream_payment_status = None
+    upstream_amount = None
+    upstream_currency = tx.get("currency", "usd")
+    if client is not None:
+        try:
+            status = await client.get_checkout_status(session_id)
+            upstream_status = status.status
+            upstream_payment_status = status.payment_status
+            upstream_amount = status.amount_total
+            upstream_currency = status.currency or upstream_currency
+            # If paid, finalize
+            if status.payment_status == "paid" and tx.get("status") != "paid":
+                await db.payment_transactions.update_one(
+                    {"session_id": session_id},
+                    {"$set": {"status": "paid",
+                              "paid_at": datetime.now(timezone.utc).isoformat(),
+                              "stripe_status": status.status,
+                              "payment_status": status.payment_status}}
+                )
+                await _finalize_payment(tx)
+            else:
+                await db.payment_transactions.update_one(
+                    {"session_id": session_id},
+                    {"$set": {"stripe_status": status.status, "payment_status": status.payment_status}}
+                )
+        except Exception as e:
+            # Upstream check failed (e.g. Emergent proxy 404 on recent sessions).
+            # Don't fail the request — fall back to DB-only response so FE can keep polling.
+            logger.warning(f"Stripe status upstream error (returning DB state): {e}")
 
     return {
         "session_id": session_id,
-        "status": status.status,
-        "payment_status": status.payment_status,
-        "amount_total": status.amount_total,
-        "currency": status.currency,
-        "metadata": status.metadata,
+        "status": upstream_status or tx.get("stripe_status") or "open",
+        "payment_status": upstream_payment_status or tx.get("payment_status") or "unpaid",
+        "amount_total": upstream_amount if upstream_amount is not None else int(round(float(tx.get("amount", 0)) * 100)),
+        "currency": upstream_currency,
+        "metadata": tx.get("metadata", {}),
         "kind": tx.get("kind"),
         "reference_id": tx.get("reference_id"),
     }

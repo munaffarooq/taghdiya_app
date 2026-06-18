@@ -74,10 +74,11 @@ class TestCheckoutSession:
         assert r.status_code in (401, 403), f"Expected 401/403, got {r.status_code}"
 
 
-# ---------- /api/payments/checkout/status ----------
+# ---------- /api/payments/checkout/status (regression: must be resilient to upstream 404) ----------
 class TestCheckoutStatus:
     def test_status_pending_after_creation(self, vendor_headers):
-        # Create a fresh checkout session
+        """REGRESSION: Previously returned 500 because Emergent Stripe proxy 404'd on GET.
+        Fix should make endpoint resilient: return DB state with 200 when upstream fails."""
         plans = requests.get(f"{API}/vendor-plans", timeout=30).json()
         plan = next(p for p in plans if p.get("price", 0) > 0)
         body = {"kind": "vendor_plan", "reference_id": plan["id"], "origin_url": ORIGIN}
@@ -85,23 +86,56 @@ class TestCheckoutStatus:
         assert cr.status_code == 200, cr.text
         sid = cr.json()["session_id"]
 
-        # Poll status
+        # Poll status — MUST be 200 (never 500 again)
         sr = requests.get(f"{API}/payments/checkout/status/{sid}", headers=vendor_headers, timeout=30)
-        assert sr.status_code == 200, sr.text
+        assert sr.status_code == 200, f"Expected 200 (resilient), got {sr.status_code}: {sr.text}"
         data = sr.json()
-        assert "status" in data
-        assert "payment_status" in data
-        # amount_total / currency may be null until paid, but keys should be present
-        assert "amount_total" in data
-        assert "currency" in data
-        assert data.get("kind") == "vendor_plan"
-        assert data.get("reference_id") == plan["id"]
+        # Required body fields
+        for k in ("session_id", "status", "payment_status", "amount_total", "currency", "kind", "reference_id"):
+            assert k in data, f"Missing key '{k}' in response: {data}"
+        assert data["status"] in ("open", "complete"), f"Unexpected status: {data['status']}"
+        assert data["payment_status"] in ("unpaid", "paid"), f"Unexpected payment_status: {data['payment_status']}"
+        assert data["kind"] == "vendor_plan"
+        assert data["reference_id"] == plan["id"]
+        assert isinstance(data["amount_total"], int) and data["amount_total"] > 0
+        assert data["currency"]
 
     def test_unknown_session_returns_404(self, vendor_headers):
+        """Random / unknown session_id should now return 404 (DB lookup is first)."""
         fake = "cs_test_" + uuid.uuid4().hex
         r = requests.get(f"{API}/payments/checkout/status/{fake}", headers=vendor_headers, timeout=30)
-        # Either 404 (tx not in db) or 500 (stripe rejects) — endpoint contract says 404 on unknown
-        assert r.status_code in (404, 500), f"Expected 404 (preferred) or 500, got {r.status_code}: {r.text}"
+        assert r.status_code == 404, f"Expected 404, got {r.status_code}: {r.text}"
+
+    def test_status_other_user_returns_403(self, vendor_headers, customer_headers):
+        """A different non-admin user must not be able to poll a tx they do not own."""
+        plans = requests.get(f"{API}/vendor-plans", timeout=30).json()
+        plan = next(p for p in plans if p.get("price", 0) > 0)
+        body = {"kind": "vendor_plan", "reference_id": plan["id"], "origin_url": ORIGIN}
+        cr = requests.post(f"{API}/payments/checkout/session", json=body, headers=vendor_headers, timeout=60)
+        assert cr.status_code == 200, cr.text
+        sid = cr.json()["session_id"]
+        # Poll as customer (different user)
+        sr = requests.get(f"{API}/payments/checkout/status/{sid}", headers=customer_headers, timeout=30)
+        assert sr.status_code == 403, f"Expected 403, got {sr.status_code}: {sr.text}"
+
+    def test_status_admin_can_poll_any(self, vendor_headers, admin_headers):
+        """Admin should be able to poll any user's transaction."""
+        plans = requests.get(f"{API}/vendor-plans", timeout=30).json()
+        plan = next(p for p in plans if p.get("price", 0) > 0)
+        body = {"kind": "vendor_plan", "reference_id": plan["id"], "origin_url": ORIGIN}
+        cr = requests.post(f"{API}/payments/checkout/session", json=body, headers=vendor_headers, timeout=60)
+        assert cr.status_code == 200, cr.text
+        sid = cr.json()["session_id"]
+        sr = requests.get(f"{API}/payments/checkout/status/{sid}", headers=admin_headers, timeout=30)
+        assert sr.status_code == 200, f"Admin should poll any tx, got {sr.status_code}: {sr.text}"
+
+    def test_status_unauthenticated_returns_401(self):
+        """No auth header → 401."""
+        # Need a real session_id so we know it isn't the 404 path
+        # Just use any string; auth must be enforced before DB lookup
+        fake = "cs_test_" + uuid.uuid4().hex
+        r = requests.get(f"{API}/payments/checkout/status/{fake}", timeout=30)
+        assert r.status_code in (401, 403), f"Expected 401/403, got {r.status_code}: {r.text}"
 
 
 # ---------- /api/webhooks/stripe ----------
