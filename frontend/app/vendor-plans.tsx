@@ -67,44 +67,47 @@ export default function VendorPlans() {
 
   const confirmPayment = async () => {
     if (!selectedPlan) return;
-    // Validate card if payment method is card
-    if (paymentMethod === 'card') {
-      const num = card.number.replace(/\s/g, '');
-      if (!card.holder.trim()) { Alert.alert(lang === 'ar' ? 'خطأ' : 'Error', lang === 'ar' ? 'الرجاء إدخال اسم حامل البطاقة' : 'Cardholder name required'); return; }
-      if (num.length < 13 || num.length > 19 || !/^\d+$/.test(num)) { Alert.alert(lang === 'ar' ? 'خطأ' : 'Error', lang === 'ar' ? 'رقم البطاقة غير صحيح' : 'Invalid card number'); return; }
-      if (!/^\d{2}\/\d{2}$/.test(card.exp)) { Alert.alert(lang === 'ar' ? 'خطأ' : 'Error', lang === 'ar' ? 'تاريخ الانتهاء MM/YY' : 'Expiry must be MM/YY'); return; }
-      if (!/^\d{3,4}$/.test(card.cvv)) { Alert.alert(lang === 'ar' ? 'خطأ' : 'Error', lang === 'ar' ? 'CVV غير صحيح' : 'Invalid CVV'); return; }
-    }
     setSubscribing(selectedPlan.id);
     try {
-      const num = card.number.replace(/\s/g, '');
-      const body: any = {
-        plan_id: selectedPlan.id,
-        payment_method: paymentMethod,
-      };
       if (paymentMethod === 'card') {
-        body.cardholder_name = card.holder.trim();
-        body.card_last4 = num.slice(-4);
-        body.card_brand = detectBrand(num);
-        body.card_exp = card.exp;
-      }
-      const r = await fetch(`${API}/api/vendor-plans/subscribe`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(body)
-      });
-      if (r.ok) {
-        setPaymentOpen(false);
-        Alert.alert(
-          lang === 'ar' ? '✅ تم الاشتراك بنجاح' : '✅ Subscribed Successfully',
-          lang === 'ar' ? 'تم تفعيل خطتك. يمكنك الآن إضافة المنتجات. (سيتم إخطار الأدمن للمراجعة)' : 'Plan activated. You can now add products. (Admin has been notified for review)',
-          [{ text: lang === 'ar' ? 'إضافة منتج' : 'Add Product', onPress: () => router.replace('/vendor-dashboard') },
-           { text: lang === 'ar' ? 'حسناً' : 'OK' }]
-        );
-        load();
+        // Use Stripe Checkout — redirect to Stripe
+        const origin = typeof window !== 'undefined' ? window.location.origin : API;
+        const r = await fetch(`${API}/api/payments/checkout/session`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ kind: 'vendor_plan', reference_id: selectedPlan.id, origin_url: origin }),
+        });
+        if (!r.ok) {
+          const err = await r.json();
+          Alert.alert(lang === 'ar' ? 'تعذّر بدء الدفع' : 'Payment error', err.detail || 'Failed');
+          setSubscribing(null);
+          return;
+        }
+        const { url } = await r.json();
+        if (typeof window !== 'undefined' && url) {
+          window.location.assign(url);
+        } else {
+          Alert.alert('Error', 'No checkout URL returned');
+        }
       } else {
-        const err = await r.json();
-        Alert.alert(lang === 'ar' ? 'خطأ في الدفع' : 'Payment Error', err.detail || 'Failed');
+        // Cash/Transfer — submit as pending (legacy flow)
+        const r = await fetch(`${API}/api/vendor-plans/subscribe`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ plan_id: selectedPlan.id, payment_method: 'cod' }),
+        });
+        if (r.ok) {
+          setPaymentOpen(false);
+          Alert.alert(
+            lang === 'ar' ? '⏳ في انتظار تأكيد الدفع' : '⏳ Awaiting Payment Confirmation',
+            lang === 'ar' ? 'سيقوم الأدمن بمراجعة وتأكيد الدفع يدوياً.' : 'Admin will review and confirm the payment manually.',
+            [{ text: lang === 'ar' ? 'حسناً' : 'OK' }]
+          );
+          load();
+        } else {
+          const err = await r.json();
+          Alert.alert(lang === 'ar' ? 'خطأ' : 'Error', err.detail || 'Failed');
+        }
       }
     } catch (e: any) {
       Alert.alert('Error', e.message || 'Network error');
@@ -228,63 +231,21 @@ export default function VendorPlans() {
               </View>
 
               {paymentMethod === 'card' && (
-                <View>
-                  <Text style={styles.lbl}>{lang === 'ar' ? 'اسم حامل البطاقة' : 'Cardholder Name'}</Text>
-                  <TextInput
-                    testID="card-holder"
-                    placeholder={lang === 'ar' ? 'الاسم كما يظهر على البطاقة' : 'Name on card'}
-                    placeholderTextColor={colors.textMuted}
-                    value={card.holder}
-                    onChangeText={(v) => setCard({ ...card, holder: v })}
-                    style={styles.input}
-                    autoCapitalize="words"
-                  />
-
-                  <Text style={styles.lbl}>{lang === 'ar' ? 'رقم البطاقة' : 'Card Number'}</Text>
-                  <TextInput
-                    testID="card-number"
-                    placeholder="1234 5678 9012 3456"
-                    placeholderTextColor={colors.textMuted}
-                    value={card.number}
-                    onChangeText={(v) => setCard({ ...card, number: formatCardNumber(v) })}
-                    keyboardType="number-pad"
-                    style={styles.input}
-                    maxLength={23}
-                  />
-
-                  <View style={[{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 10 }]}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.lbl}>{lang === 'ar' ? 'انتهاء (MM/YY)' : 'Expiry (MM/YY)'}</Text>
-                      <TextInput
-                        testID="card-exp"
-                        placeholder="12/27"
-                        placeholderTextColor={colors.textMuted}
-                        value={card.exp}
-                        onChangeText={(v) => setCard({ ...card, exp: formatExp(v) })}
-                        keyboardType="number-pad"
-                        maxLength={5}
-                        style={styles.input}
-                      />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.lbl}>CVV</Text>
-                      <TextInput
-                        testID="card-cvv"
-                        placeholder="123"
-                        placeholderTextColor={colors.textMuted}
-                        value={card.cvv}
-                        onChangeText={(v) => setCard({ ...card, cvv: v.replace(/\D/g, '').slice(0, 4) })}
-                        keyboardType="number-pad"
-                        maxLength={4}
-                        secureTextEntry
-                        style={styles.input}
-                      />
-                    </View>
+                <View style={styles.stripeBox}>
+                  <View style={[{ flexDirection: isRTL ? 'row-reverse' : 'row', alignItems: 'center', gap: 8 }]}>
+                    <Ionicons name="shield-checkmark" size={20} color={colors.primary} />
+                    <Text style={styles.stripeBoxTitle}>{lang === 'ar' ? 'دفع آمن عبر Stripe' : 'Secure payment via Stripe'}</Text>
                   </View>
-
-                  <View style={[styles.secureNote, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-                    <Ionicons name="lock-closed" size={12} color={colors.primary} />
-                    <Text style={styles.secureTxt}>{lang === 'ar' ? 'لن نقوم بحفظ كامل رقم البطاقة. آخر 4 أرقام فقط.' : 'We never store the full card number. Only the last 4 digits.'}</Text>
+                  <Text style={styles.stripeBoxBody}>
+                    {lang === 'ar'
+                      ? 'سيتم تحويلك إلى صفحة الدفع الآمنة من Stripe لإدخال بيانات البطاقة. لا نقوم بحفظ أي معلومات حساسة على خوادمنا.'
+                      : 'You will be redirected to Stripe\'s secure payment page to enter card details. We never store any sensitive payment data on our servers.'}
+                  </Text>
+                  <View style={[styles.cardLogos, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
+                    <View style={styles.cardLogo}><Text style={styles.cardLogoTxt}>VISA</Text></View>
+                    <View style={[styles.cardLogo, { backgroundColor: '#EB001B' }]}><Text style={styles.cardLogoTxt}>MC</Text></View>
+                    <View style={[styles.cardLogo, { backgroundColor: '#006FCF' }]}><Text style={styles.cardLogoTxt}>AMEX</Text></View>
+                    <View style={[styles.cardLogo, { backgroundColor: '#FF6000' }]}><Text style={styles.cardLogoTxt}>+more</Text></View>
                   </View>
                 </View>
               )}
@@ -299,8 +260,12 @@ export default function VendorPlans() {
               <TouchableOpacity testID="confirm-payment" style={styles.payBtn} onPress={confirmPayment} disabled={!!subscribing}>
                 {subscribing ? <ActivityIndicator color={colors.primaryText} /> : (
                   <>
-                    <Ionicons name="checkmark-circle" size={18} color={colors.primaryText} />
-                    <Text style={styles.payBtnTxt}>{lang === 'ar' ? `ادفع $${selectedPlan?.price || ''} واشترك` : `Pay $${selectedPlan?.price || ''} & Subscribe`}</Text>
+                    <Ionicons name={paymentMethod === 'card' ? 'lock-closed' : 'checkmark-circle'} size={18} color={colors.primaryText} />
+                    <Text style={styles.payBtnTxt}>
+                      {paymentMethod === 'card'
+                        ? (lang === 'ar' ? `متابعة للدفع ($${selectedPlan?.price || ''})` : `Continue to Pay ($${selectedPlan?.price || ''})`)
+                        : (lang === 'ar' ? `إرسال طلب الاشتراك` : `Submit Subscription Request`)}
+                    </Text>
                   </>
                 )}
               </TouchableOpacity>
@@ -352,6 +317,12 @@ const styles = StyleSheet.create({
   input: { backgroundColor: colors.card, color: colors.text, padding: 12, borderRadius: radius.md, fontSize: 14, borderWidth: 1, borderColor: colors.border },
   secureNote: { alignItems: 'center', gap: 6, marginTop: 12, padding: 10, backgroundColor: colors.primary + '10', borderRadius: radius.md },
   secureTxt: { color: colors.primary, fontSize: 10, fontWeight: '700', flex: 1 },
+  stripeBox: { backgroundColor: colors.primary + '12', borderRadius: radius.md, borderWidth: 1, borderColor: colors.primary + '55', padding: space.md, marginTop: 4 },
+  stripeBoxTitle: { color: colors.primary, fontSize: 14, fontWeight: '900' },
+  stripeBoxBody: { color: colors.text, fontSize: 12, lineHeight: 18, marginTop: 8 },
+  cardLogos: { gap: 6, marginTop: 12, alignItems: 'center' },
+  cardLogo: { backgroundColor: '#1A1F71', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 4 },
+  cardLogoTxt: { color: '#FFF', fontWeight: '900', fontSize: 10, letterSpacing: 1 },
   codBox: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, padding: 12, backgroundColor: colors.accent + '15', borderRadius: radius.md, borderWidth: 1, borderColor: colors.accent + '44' },
   codTxt: { color: colors.text, fontSize: 12, flex: 1, lineHeight: 17 },
   payBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: colors.primary, padding: 16, borderRadius: radius.full, marginTop: 18 },

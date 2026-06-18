@@ -839,7 +839,7 @@ async def admin_delete_coupon(cid: str, user = Depends(admin_only)):
 @api.post("/admin/coupons/{cid}/broadcast")
 async def admin_broadcast_coupon(cid: str, user = Depends(admin_only)):
     """Broadcast a coupon as an in-app notification to all users in the audience.
-    Also stub: sends as email if SMTP configured."""
+    Also sends an email to each recipient if SMTP credentials are configured."""
     c = await db.coupons.find_one({"id": cid})
     if not c: raise HTTPException(404, "Not found")
     audience = c.get("audience", "all")
@@ -860,9 +860,109 @@ async def admin_broadcast_coupon(cid: str, user = Depends(admin_only)):
         })
     if notif_docs:
         await db.notifications.insert_many(notif_docs)
-    # Email sending is stubbed (logged) — real SMTP would go here
-    logging.info(f"[COUPON BROADCAST] code={c['code']} → {len(users)} recipients ({audience})")
-    return {"success": True, "delivered_to": len(users), "audience": audience}
+    # Try sending emails via SMTP (best-effort)
+    email_stats = await _send_coupon_emails(c, users)
+    logging.info(f"[COUPON BROADCAST] code={c['code']} → {len(users)} recipients ({audience}) | email: {email_stats}")
+    return {
+        "success": True,
+        "delivered_to": len(users),
+        "audience": audience,
+        "email": email_stats,  # {sent, failed, configured}
+    }
+
+async def _send_coupon_emails(coupon: dict, users: list[dict]) -> dict:
+    """Send a coupon promo email to each user. Returns stats dict.
+    Reads SMTP credentials from env vars; gracefully no-ops if missing.
+    Env vars: SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, SMTP_FROM, SMTP_FROM_NAME, SMTP_USE_TLS
+    """
+    host = os.environ.get("SMTP_HOST", "").strip()
+    port_str = os.environ.get("SMTP_PORT", "").strip()
+    user = os.environ.get("SMTP_USER", "").strip()
+    password = os.environ.get("SMTP_PASSWORD", "").strip()
+    from_addr = os.environ.get("SMTP_FROM", user).strip()
+    from_name = os.environ.get("SMTP_FROM_NAME", "Tayyib Platform").strip()
+    use_tls = (os.environ.get("SMTP_USE_TLS", "true").lower() != "false")
+
+    if not host or not port_str or not from_addr:
+        return {"configured": False, "sent": 0, "failed": 0,
+                "reason": "SMTP not configured (set SMTP_HOST, SMTP_PORT, SMTP_FROM in backend/.env)"}
+    try:
+        port = int(port_str)
+    except ValueError:
+        return {"configured": False, "sent": 0, "failed": 0, "reason": "Invalid SMTP_PORT"}
+
+    # Build email content (Arabic + English)
+    code = coupon.get("code", "")
+    title = coupon.get("title") or f"Discount: {code}"
+    val = coupon.get("discount_value", 0)
+    suffix = "%" if coupon.get("discount_type") == "percent" else "$"
+    body_text = (
+        f"Hello!\n\n"
+        f"You have a new discount on Tayyib Platform!\n\n"
+        f"Use code: {code}\n"
+        f"Discount: {val}{suffix} off\n"
+        f"{('Minimum order: $' + str(coupon.get('min_order', 0))) if coupon.get('min_order') else ''}\n\n"
+        f"Shop now and save!\n\n"
+        f"— Tayyib Team\n"
+    )
+    body_html = f"""
+    <html><body style="font-family: Arial, sans-serif; background:#0d0f0e; color:#fff; padding:24px;">
+      <div style="max-width:560px; margin:0 auto; background:#1a1d1c; border:1px solid #2a2f2d; border-radius:14px; padding:32px;">
+        <h1 style="color:#9FE870; margin:0 0 8px;">🎉 {title}</h1>
+        <p style="color:#bbb; font-size:14px;">You have a new discount on <strong>Tayyib Platform</strong>.</p>
+        <div style="background:#0d0f0e; border:2px dashed #9FE870; padding:18px; text-align:center; border-radius:10px; margin:18px 0;">
+          <div style="color:#777; font-size:11px; letter-spacing:2px; font-weight:700;">YOUR CODE</div>
+          <div style="color:#9FE870; font-size:28px; font-weight:900; letter-spacing:3px; margin-top:6px;">{code}</div>
+          <div style="color:#fff; font-size:14px; margin-top:8px;">{val}{suffix} OFF</div>
+        </div>
+        {('<p style="color:#bbb; font-size:12px;">Minimum order: $' + str(coupon.get('min_order', 0)) + '</p>') if coupon.get('min_order') else ''}
+        <p style="color:#777; font-size:12px;">— Tayyib Team</p>
+      </div>
+    </body></html>
+    """
+
+    import smtplib, ssl
+    from email.mime.text import MIMEText
+    from email.mime.multipart import MIMEMultipart
+    from email.utils import formataddr
+
+    sent = 0
+    failed = 0
+    try:
+        ctx = ssl.create_default_context()
+        # Choose SMTP_SSL or SMTP+STARTTLS based on port
+        if port == 465:
+            server = smtplib.SMTP_SSL(host, port, context=ctx, timeout=15)
+        else:
+            server = smtplib.SMTP(host, port, timeout=15)
+            if use_tls:
+                server.starttls(context=ctx)
+        if user and password:
+            server.login(user, password)
+        for u in users:
+            to_email = u.get("email")
+            if not to_email:
+                continue
+            try:
+                msg = MIMEMultipart("alternative")
+                msg["Subject"] = title
+                msg["From"] = formataddr((from_name, from_addr))
+                msg["To"] = to_email
+                msg.attach(MIMEText(body_text, "plain", "utf-8"))
+                msg.attach(MIMEText(body_html, "html", "utf-8"))
+                server.sendmail(from_addr, [to_email], msg.as_string())
+                sent += 1
+            except Exception as e:
+                logging.error(f"Email send failed for {to_email}: {e}")
+                failed += 1
+        try:
+            server.quit()
+        except Exception:
+            pass
+        return {"configured": True, "sent": sent, "failed": failed, "host": host}
+    except Exception as e:
+        logging.error(f"SMTP connection error: {e}")
+        return {"configured": True, "sent": 0, "failed": len(users), "error": str(e)[:120]}
 
 @api.post("/coupons/validate")
 async def validate_coupon(data: dict, user = Depends(get_current_user)):
@@ -952,20 +1052,35 @@ async def create_order(data: OrderCreate, user = Depends(get_current_user)):
     checkout_url = None
     if data.payment_method == "online":
         try:
-            import stripe
-            stripe.api_key = os.environ["STRIPE_API_KEY"]
-            session = stripe.checkout.Session.create(
-                payment_method_types=["card"],
-                line_items=[{"price_data": {"currency": "usd",
-                    "product_data": {"name": f"Order {order_id[:8]}"},
-                    "unit_amount": int(total * 100)}, "quantity": 1}],
-                mode="payment",
-                success_url=f"{os.environ['APP_URL']}/order-success?order_id={order_id}",
-                cancel_url=f"{os.environ['APP_URL']}/cart",
-                metadata={"order_id": order_id}
-            )
-            checkout_url = session.url
-            await db.orders.update_one({"id": order_id}, {"$set": {"stripe_session_id": session.id}})
+            client = _stripe_client()
+            if client is None:
+                logger.warning("Stripe not configured; order saved as pending payment")
+            else:
+                from emergentintegrations.payments.stripe.checkout import CheckoutSessionRequest
+                origin = (os.environ.get("APP_URL") or "").rstrip("/")
+                req = CheckoutSessionRequest(
+                    amount=round(total, 2),
+                    currency="usd",
+                    success_url=f"{origin}/payment-result?status=success&session_id={{CHECKOUT_SESSION_ID}}",
+                    cancel_url=f"{origin}/payment-result?status=cancel",
+                    metadata={"kind": "order", "order_id": order_id, "user_id": user["id"]},
+                )
+                session = await client.create_checkout_session(req)
+                checkout_url = session.url
+                await db.orders.update_one({"id": order_id}, {"$set": {"stripe_session_id": session.session_id}})
+                await db.payment_transactions.insert_one({
+                    "id": str(uuid.uuid4()),
+                    "session_id": session.session_id,
+                    "amount": round(total, 2),
+                    "currency": "usd",
+                    "kind": "order",
+                    "reference_id": order_id,
+                    "user_id": user["id"],
+                    "label": f"Order #{order_id[:8]}",
+                    "status": "pending",
+                    "metadata": {"kind": "order", "order_id": order_id, "user_id": user["id"]},
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                })
         except Exception as e:
             logger.error(f"Stripe error: {e}")
     order.pop("_id", None)
@@ -2519,6 +2634,243 @@ async def seed_data():
 @api.get("/")
 async def root():
     return {"message": "Tayyib Platform API", "version": "2.0"}
+
+# ============ STRIPE PAYMENT INTEGRATION ============
+# Uses Emergent's Stripe wrapper. Keys read from .env (STRIPE_API_KEY).
+# Falls back to test mode if key is missing.
+
+STRIPE_KEY = os.environ.get("STRIPE_API_KEY", "").strip()
+APP_URL = os.environ.get("APP_URL", "http://localhost:3000").strip().rstrip("/")
+
+def _stripe_client(request: Request = None):
+    """Returns a configured StripeCheckout client or None if disabled."""
+    if not STRIPE_KEY:
+        return None
+    try:
+        from emergentintegrations.payments.stripe.checkout import StripeCheckout
+        # Build webhook URL from incoming request host so it works in any preview/prod
+        webhook_url = None
+        if request is not None:
+            try:
+                webhook_url = f"{str(request.base_url).rstrip('/')}/api/webhooks/stripe"
+            except Exception:
+                webhook_url = f"{APP_URL}/api/webhooks/stripe"
+        return StripeCheckout(api_key=STRIPE_KEY, webhook_url=webhook_url or f"{APP_URL}/api/webhooks/stripe")
+    except Exception as e:
+        logger.error(f"Stripe init error: {e}")
+        return None
+
+class CheckoutCreateRequest(BaseModel):
+    kind: Literal["order", "vendor_plan"]
+    reference_id: str  # order_id or plan_id
+    origin_url: Optional[str] = None  # frontend origin for redirect URLs
+
+@api.post("/payments/checkout/session")
+async def create_checkout_session(payload: CheckoutCreateRequest, request: Request, user = Depends(get_current_user)):
+    """Create a Stripe Checkout Session for either an order or a vendor plan."""
+    client = _stripe_client(request)
+    if client is None:
+        raise HTTPException(503, "Stripe is not configured. Please add STRIPE_API_KEY to backend .env")
+
+    # Determine amount + label based on kind
+    if payload.kind == "order":
+        order = await db.orders.find_one({"id": payload.reference_id}, {"_id": 0})
+        if not order:
+            raise HTTPException(404, "Order not found")
+        if order.get("customer_id") != user["id"] and user["role"] != "admin":
+            raise HTTPException(403, "Not your order")
+        amount = float(order.get("total", 0))
+        label = f"Order #{payload.reference_id[:8]}"
+        metadata = {"kind": "order", "order_id": payload.reference_id, "user_id": user["id"]}
+    elif payload.kind == "vendor_plan":
+        plan = await db.vendor_plans.find_one({"id": payload.reference_id}, {"_id": 0})
+        if not plan:
+            raise HTTPException(404, "Plan not found")
+        amount = float(plan.get("price", 0))
+        label = f"{plan.get('name')} ({plan.get('frequency')})"
+        metadata = {"kind": "vendor_plan", "plan_id": payload.reference_id, "user_id": user["id"]}
+    else:
+        raise HTTPException(400, "Invalid kind")
+
+    if amount <= 0:
+        raise HTTPException(400, "Invalid amount")
+
+    # Build success/cancel URLs from frontend origin (provided) or app default
+    origin = (payload.origin_url or APP_URL or "").rstrip("/")
+    if not origin:
+        origin = APP_URL
+    success_url = f"{origin}/payment-result?status=success&session_id={{CHECKOUT_SESSION_ID}}"
+    cancel_url = f"{origin}/payment-result?status=cancel"
+
+    try:
+        from emergentintegrations.payments.stripe.checkout import CheckoutSessionRequest
+        req = CheckoutSessionRequest(
+            amount=amount,
+            currency="usd",
+            success_url=success_url,
+            cancel_url=cancel_url,
+            metadata=metadata,
+        )
+        session = await client.create_checkout_session(req)
+    except Exception as e:
+        logger.error(f"Stripe checkout create error: {e}")
+        raise HTTPException(500, f"Failed to create checkout: {str(e)[:120]}")
+
+    # Persist a transaction record for tracking
+    tx = {
+        "id": str(uuid.uuid4()),
+        "session_id": session.session_id,
+        "amount": amount,
+        "currency": "usd",
+        "kind": payload.kind,
+        "reference_id": payload.reference_id,
+        "user_id": user["id"],
+        "label": label,
+        "status": "pending",
+        "metadata": metadata,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.payment_transactions.insert_one(tx)
+    return {"session_id": session.session_id, "url": session.url}
+
+@api.get("/payments/checkout/status/{session_id}")
+async def get_checkout_status(session_id: str, request: Request, user = Depends(get_current_user)):
+    """Poll a checkout session status and finalize the linked record on success."""
+    client = _stripe_client(request)
+    if client is None:
+        raise HTTPException(503, "Stripe not configured")
+    try:
+        status = await client.get_checkout_status(session_id)
+    except Exception as e:
+        raise HTTPException(500, f"Status check failed: {str(e)[:120]}")
+
+    tx = await db.payment_transactions.find_one({"session_id": session_id}, {"_id": 0})
+    if not tx:
+        raise HTTPException(404, "Transaction not found")
+
+    # Update transaction record (idempotent)
+    new_status = "paid" if status.payment_status == "paid" else status.status
+    if tx.get("status") != "paid" and new_status == "paid":
+        await db.payment_transactions.update_one(
+            {"session_id": session_id},
+            {"$set": {"status": "paid", "paid_at": datetime.now(timezone.utc).isoformat(),
+                      "stripe_status": status.status, "payment_status": status.payment_status}}
+        )
+        await _finalize_payment(tx)
+    else:
+        await db.payment_transactions.update_one(
+            {"session_id": session_id},
+            {"$set": {"stripe_status": status.status, "payment_status": status.payment_status}}
+        )
+
+    return {
+        "session_id": session_id,
+        "status": status.status,
+        "payment_status": status.payment_status,
+        "amount_total": status.amount_total,
+        "currency": status.currency,
+        "metadata": status.metadata,
+        "kind": tx.get("kind"),
+        "reference_id": tx.get("reference_id"),
+    }
+
+async def _finalize_payment(tx: dict):
+    """Activate the related resource once the payment is confirmed paid."""
+    kind = tx.get("kind")
+    ref = tx.get("reference_id")
+    user_id = tx.get("user_id")
+    try:
+        if kind == "order":
+            await db.orders.update_one({"id": ref}, {"$set": {
+                "payment_status": "paid",
+                "paid_at": datetime.now(timezone.utc).isoformat(),
+                "stripe_session_id": tx.get("session_id"),
+            }})
+        elif kind == "vendor_plan":
+            # Activate the subscription record (or create one)
+            plan = await db.vendor_plans.find_one({"id": ref}, {"_id": 0})
+            if not plan:
+                return
+            user = await db.users.find_one({"id": user_id}, {"_id": 0})
+            vendor = await db.vendors.find_one({"owner_id": user_id}, {"_id": 0})
+            freq_days = {"daily": 1, "weekly": 7, "monthly": 30, "yearly": 365}
+            days = freq_days.get(plan["frequency"], 30)
+            expires_at = (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
+            sub = {
+                "id": str(uuid.uuid4()), "user_id": user_id,
+                "vendor_id": vendor["id"] if vendor else None,
+                "plan_id": ref, "plan_name": plan["name"],
+                "plan_name_ar": plan.get("name_ar", ""), "tier": plan["tier"],
+                "price": plan["price"], "frequency": plan["frequency"],
+                "max_products": plan["max_products"], "max_ads": plan["max_ads"],
+                "featured_listing": plan["featured_listing"],
+                "payment_method": "stripe",
+                "stripe_session_id": tx.get("session_id"),
+                "status": "active",
+                "started_at": datetime.now(timezone.utc).isoformat(),
+                "expires_at": expires_at,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            await db.vendor_subscriptions.insert_one(sub)
+            if vendor:
+                await db.vendors.update_one({"id": vendor["id"]}, {"$set": {
+                    "active_plan_tier": plan["tier"],
+                    "plan_expires_at": expires_at,
+                    "featured_listing": plan["featured_listing"],
+                }})
+            # Notify admins
+            admins = await db.users.find({"role": "admin"}).to_list(50)
+            for adm in admins:
+                await db.notifications.insert_one({
+                    "id": str(uuid.uuid4()), "user_id": adm["id"],
+                    "type": "vendor_subscribed",
+                    "title": "New vendor subscription (paid via Stripe)",
+                    "body": f"{(vendor or {}).get('name', user.get('full_name') if user else 'Vendor')} paid ${plan['price']} for {plan['name']}.",
+                    "data": {"vendor_id": (vendor or {}).get('id'), "plan_id": ref},
+                    "read": False,
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                })
+    except Exception as e:
+        logger.error(f"Finalize payment error: {e}")
+
+@api.post("/webhooks/stripe")
+async def stripe_webhook(request: Request):
+    """Handle Stripe webhook events (server-to-server)."""
+    client = _stripe_client(request)
+    if client is None:
+        return {"received": False, "reason": "stripe disabled"}
+    payload = await request.body()
+    sig = request.headers.get("stripe-signature") or request.headers.get("Stripe-Signature")
+    try:
+        evt = await client.handle_webhook(payload, sig)
+    except Exception as e:
+        logger.error(f"Webhook verify failed: {e}")
+        raise HTTPException(400, "Invalid signature")
+
+    # Idempotency
+    event_id = getattr(evt, "event_id", None) or str(uuid.uuid4())
+    seen = await db.stripe_events.find_one({"event_id": event_id})
+    if seen:
+        return {"received": True, "duplicate": True}
+    await db.stripe_events.insert_one({
+        "event_id": event_id,
+        "type": getattr(evt, "event_type", "unknown"),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+
+    # If completed → finalize the linked resource
+    if getattr(evt, "payment_status", None) == "paid" or getattr(evt, "event_type", "") == "checkout.session.completed":
+        session_id = getattr(evt, "session_id", None)
+        if session_id:
+            tx = await db.payment_transactions.find_one({"session_id": session_id}, {"_id": 0})
+            if tx and tx.get("status") != "paid":
+                await db.payment_transactions.update_one(
+                    {"session_id": session_id},
+                    {"$set": {"status": "paid", "paid_at": datetime.now(timezone.utc).isoformat()}}
+                )
+                await _finalize_payment(tx)
+
+    return {"received": True}
 
 app.include_router(api)
 app.add_middleware(CORSMiddleware, allow_credentials=True, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])

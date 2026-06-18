@@ -1,0 +1,64 @@
+{
+  "summary": "Backend: 15/16 pytest passed (93.75%). New Stripe + SMTP endpoints largely working: checkout session creation returns valid checkout.stripe.com URLs, vendor-plans subscribe enforces card validation, coupon broadcast returns email stats with configured=false (SMTP empty as expected), online orders return Stripe checkout_url. CRITICAL: GET /api/payments/checkout/status/{session_id} consistently returns 500 because the Emergent Stripe proxy responds 404 for sessions it just created — this breaks the /payment-result success polling flow. Webhook returns 400 on invalid signature (not 200 as request mentioned), but this is acceptable defensive behavior. Frontend: profile page (vendor) shows the full 'My Store Management' section with all 4 links + active plan banner; vendor-plans payment modal opens correctly with Stripe security note + VISA/MC/AMEX badges; clicking 'Continue to Pay' with Credit/Debit Card successfully redirects to checkout.stripe.com Checkout page; /payment-result?status=cancel renders the cancellation UI correctly.",
+  "backend_issues": {
+    "critical": [
+      {
+        "endpoint": "GET /api/payments/checkout/status/{session_id}",
+        "issue": "Always returns 500 'No such checkout.session' even for sessions just created via POST /api/payments/checkout/session. The Emergent Stripe gateway (integrations.emergentagent.com/stripe/v1/checkout/sessions/{id}) returns 404 on GET, although POST returns 200 with that same session_id. This breaks the /payment-result page polling which would mark all payments as error. Repro: create checkout session → immediately GET status → 500. Affects both vendor_plan and order kinds.",
+        "priority": "CRITICAL"
+      }
+    ],
+    "minor": [
+      {
+        "endpoint": "POST /api/webhooks/stripe",
+        "issue": "Returns 400 (HTTPException) when signature verification fails. Spec said it should return 200 gracefully on empty/invalid sig. Current behavior is defensible (rejects bad webhooks), but if Stripe retries an event with malformed body it will see 400s. Consider catching the verify exception and returning {received: false, error: ...} with 200 to stop Stripe retries on permanently-bad payloads."
+      },
+      {
+        "endpoint": "GET /api/payments/checkout/status/{session_id}",
+        "issue": "Returns 500 (not 404) for completely unknown session IDs because the Stripe call raises before the DB lookup. Order should be: check DB first → 404 if no tx; only then call Stripe."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {
+        "flow": "Payment success polling on /payment-result",
+        "issue": "Page polls /api/payments/checkout/status repeatedly but backend always returns 500 → setState('error'). Real successful Stripe payments will be misreported as errors on the FE. Root cause is the backend status endpoint (see backend critical issue).",
+        "affected_testIDs": ["continue-btn"]
+      }
+    ],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/conftest.py",
+    "/app/backend/tests/test_payments_and_smtp.py",
+    "/app/test_reports/pytest/payments_results.xml"
+  ],
+  "action_items": [
+    "Investigate why Emergent Stripe gateway returns 404 on GET /stripe/v1/checkout/sessions/{id} for freshly-created sessions. Likely needs different SDK method, different env, or the gateway only supports session creation. Consider using webhook-only confirmation instead of polling, OR persisting only minimal pending state and treating any status check failure as 'pending' (return 202) rather than 500 so /payment-result keeps polling instead of erroring.",
+    "(Optional) Make POST /api/webhooks/stripe return 200 with body {received: false, error: 'invalid signature'} instead of raising 400, so Stripe doesn't retry permanently bad payloads. Currently raises HTTPException(400) which causes Stripe to retry until backoff.",
+    "(Optional) In GET /api/payments/checkout/status/{session_id}, do db lookup before calling Stripe so unknown session_ids return clean 404 instead of 500.",
+    "Frontend /payment-result: When backend returns 5xx during polling, retry up to MAX_ATTEMPTS instead of immediately setting state='error'. Currently a single 500 marks the entire payment as failed."
+  ],
+  "critical_code_review_comments": [
+    "server.py:2747 — Stripe status call happens before DB lookup; flipping the order would also return 404 cleanly for unknown sessions and avoid leaking Stripe error text.",
+    "server.py:1055 — _stripe_client() called without `request` arg in /api/orders, so webhook_url falls back to APP_URL. OK but inconsistent with /api/payments/checkout/session which forwards request.",
+    "server.py:2891 — `client.close()` on shutdown refers to the module-level mongo `client`; correctly preserved.",
+    "server.py:840 — admin_broadcast_coupon does notification insert + SMTP send synchronously; for large audiences this blocks the request. Consider BackgroundTasks for SMTP."
+  ],
+  "updated_files": [
+    "/app/backend/tests/conftest.py (new)",
+    "/app/backend/tests/test_payments_and_smtp.py (new)"
+  ],
+  "success_rate": {
+    "backend": "93.75% (15/16 pytest)",
+    "frontend": "100% (3/3 manual flows: profile vendor section, vendor-plans payment modal + Stripe redirect, payment-result cancel UI)"
+  },
+  "seed_data_creation": "Created and cleaned up TEST_zero vendor plan + TEST card subscriptions for vendor account during tests; deleted TEST_zero from MongoDB after tests. No leftover seed data.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Vendor seeded plans exist (Starter Daily $1.99, etc). Stripe key in .env is 'sk_test_emergent' — only the Emergent gateway accepts it. Real stripe.com calls will fail. Checkout session creation works (returns checkout.stripe.com URL), but session retrieval through the same gateway fails with 404. Tests authenticate via /api/auth/login with creds from /app/memory/test_credentials.md.",
+  "rca_of_issue": "CRITICAL bug: GET /api/payments/checkout/status/{session_id} returns 500. RCA: server.py:2743 calls `await client.get_checkout_status(session_id)`. The emergentintegrations StripeCheckout client hits https://integrations.emergentagent.com/stripe/v1/checkout/sessions/{id}. Backend log shows: 'response_code=404, error_code=resource_missing, No such checkout.session: cs_test_xxx' — even though that same session_id was just created via POST /stripe/v1/checkout/sessions (which returned 200). The Emergent Stripe proxy appears not to support GET on previously-created sessions, OR routes GETs to a different upstream than POSTs. Mitigation options: (1) Rely on the /api/webhooks/stripe event (checkout.session.completed) to finalize payments and have /payment-result show a 'Processing' state until the webhook fires + a transaction row is updated. (2) Patch /api/payments/checkout/status to catch the Stripe 404 and return {status: 'pending', payment_status: 'unknown'} with 200, so the FE keeps polling. (3) Contact Emergent integrations team to enable session retrieval on the proxy."
+}
