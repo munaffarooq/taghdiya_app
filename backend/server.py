@@ -244,6 +244,11 @@ class UserMediaUpdate(BaseModel):
 class OrderVendorAction(BaseModel):
     action: Literal["accept", "reject"]
     reason: str = ""
+    delivery_partner_id: Optional[str] = None  # If vendor picked a specific partner, dispatch to them
+    estimated_minutes: Optional[int] = None  # Optional override for ETA
+
+class OrderConfirmReceipt(BaseModel):
+    rating: Optional[int] = None  # 1-5 optional rating
 
 class DeliveryWebhookUpdate(BaseModel):
     """Used by partner delivery companies (via API key) to push status updates."""
@@ -1661,8 +1666,11 @@ async def delivery_update(oid: str, data: DeliveryStatusUpdate, user = Depends(g
         raise HTTPException(403, "Not yours")
     status_map = {"picked_up": "in_transit", "in_transit": "in_transit", "delivered": "delivered", "cancelled": "cancelled"}
     new_status = status_map.get(data.status, "in_transit")
-    await db.orders.update_one({"id": oid}, {"$set": {"status": new_status, "delivery_note": data.note,
-        "delivery_updated_at": datetime.now(timezone.utc).isoformat()}})
+    now_iso = datetime.now(timezone.utc).isoformat()
+    update: dict = {"status": new_status, "delivery_note": data.note, "delivery_updated_at": now_iso}
+    if new_status == "delivered":
+        update["delivered_at"] = now_iso
+    await db.orders.update_one({"id": oid}, {"$set": update})
     title_map = {"picked_up": "Order picked up", "in_transit": "Order on the way", "delivered": "Order delivered ✓", "cancelled": "Order cancelled"}
     await notify(o["customer_id"], "delivery", title_map.get(data.status, "Order updated"),
                  f"Order #{oid[:8]}", f"/track/{oid}")
@@ -2112,7 +2120,67 @@ async def preview_route(city: str = "", country: str = "", user = Depends(get_cu
         "estimated_minutes": best.get("avg_delivery_time_minutes", 30),
     }
 
-# ===== ORDER WORKFLOW: vendor accept => auto-dispatch to partner =====
+# ===== STATUS NORMALIZATION =====
+# Map all internal statuses → 4 user-facing phases
+_STATUS_PHASE = {
+    # Initial
+    "new": "pending", "pending": "pending", "paid": "pending",
+    # Vendor accepted (preparing)
+    "accepted_by_vendor": "preparing", "preparing": "preparing", "ready_for_pickup": "preparing",
+    # In transit (out for delivery)
+    "dispatched": "in_transit", "driver_assigned": "in_transit", "assigned": "in_transit",
+    "picked_up": "in_transit", "in_transit": "in_transit", "out_for_delivery": "in_transit",
+    # Delivered (but not yet confirmed by customer)
+    "delivered": "delivered", "delivered_unverified": "delivered",
+    # Customer confirmed receipt → final
+    "confirmed": "confirmed", "completed": "confirmed",
+    # Terminal failure states
+    "rejected": "cancelled", "cancelled": "cancelled", "failed": "cancelled",
+    "refunded": "cancelled", "returned": "cancelled",
+}
+
+def normalize_status(s: str) -> str:
+    return _STATUS_PHASE.get((s or "").lower(), "pending")
+
+def with_phase(order: dict) -> dict:
+    if not order: return order
+    order["phase"] = normalize_status(order.get("status", "new"))
+    return order
+
+# ===== ELIGIBLE PARTNERS (filtered by coverage) =====
+@api.get("/orders/{oid}/eligible-partners")
+async def get_eligible_partners(oid: str, user = Depends(get_current_user)):
+    """Vendor's view: list active partners whose coverage_cities includes the customer's city.
+    Falls back to country-wide partners if no city-match exists.
+    """
+    if user["role"] not in ["vendor", "admin"]:
+        raise HTTPException(403, "Vendor or admin only")
+    order = await db.orders.find_one({"id": oid}, {"_id": 0})
+    if not order:
+        raise HTTPException(404, "Order not found")
+    city = (order.get("city") or "").strip()
+    country = (order.get("country") or "").strip()
+    # Match by city OR full country fallback
+    query: dict = {"status": "active"}
+    if city or country:
+        ors: list = []
+        if city: ors.append({"coverage_cities": {"$regex": f"^{city}$", "$options": "i"}})
+        if country: ors.append({"country": country})
+        query["$or"] = ors
+    partners = await db.delivery_partners.find(query, {"_id": 0, "api_key": 0}).to_list(50)
+    # Sort by: rating desc, eta asc, commission asc
+    partners.sort(key=lambda p: (-(p.get("rating") or 0), p.get("avg_delivery_time_minutes", 30), p.get("commission_percent", 15)))
+    # Auto-recommend the best
+    best_id = partners[0]["id"] if partners else None
+    return {
+        "customer_city": city,
+        "customer_country": country,
+        "partners": partners,
+        "recommended_partner_id": best_id,
+        "count": len(partners),
+    }
+
+# ===== ORDER WORKFLOW: vendor accept => dispatch (manual choice or auto-route) =====
 @api.post("/orders/{oid}/vendor-action")
 async def vendor_action_on_order(oid: str, data: OrderVendorAction, user = Depends(get_current_user)):
     if user["role"] not in ["vendor", "admin"]:
@@ -2131,37 +2199,191 @@ async def vendor_action_on_order(oid: str, data: OrderVendorAction, user = Depen
             "type": "order", "read": False,
             "created_at": datetime.now(timezone.utc).isoformat()
         })
-        return {"success": True, "status": "rejected"}
+        return {"success": True, "status": "rejected", "phase": "cancelled"}
 
-    # ACCEPT: auto-route to partner
+    # ACCEPT: dispatch to chosen partner (or auto-route as fallback)
     city = order.get("city") or ""
     country = order.get("country") or ""
-    partner = await select_best_partner(city, country)
+    partner = None
+    if data.delivery_partner_id:
+        partner = await db.delivery_partners.find_one({"id": data.delivery_partner_id, "status": "active"}, {"_id": 0, "api_key": 0})
+        if not partner:
+            raise HTTPException(400, "Selected delivery partner is not active or not found")
+    if partner is None:
+        partner = await select_best_partner(city, country)
+
     update = {
-        "status": "accepted_by_vendor",
+        "status": "preparing",
         "vendor_accepted_at": datetime.now(timezone.utc).isoformat(),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
     }
-    notif_body = "Vendor accepted your order"
+    notif_body = "Vendor accepted your order — preparing now"
     if partner:
         update.update({
-            "status": "dispatched",
+            "status": "in_transit",
             "delivery_partner_id": partner["id"],
             "delivery_partner_name": partner.get("company_name"),
-            "estimated_delivery_minutes": partner.get("avg_delivery_time_minutes", 30),
+            "estimated_delivery_minutes": data.estimated_minutes or partner.get("avg_delivery_time_minutes", 30),
             "platform_commission_percent": partner.get("commission_percent", 15),
+            "dispatched_at": datetime.now(timezone.utc).isoformat(),
         })
-        notif_body = f"Dispatched to {partner.get('company_name')} — ETA {partner.get('avg_delivery_time_minutes', 30)} min"
-        # In production: HTTP POST to partner["api_endpoint"] with order details + signed payload
-        # Logged for now — partner integration via webhooks below.
-        logger.info(f"AUTO-DISPATCH order={oid} to partner={partner['id']} ({partner.get('company_name')})")
+        notif_body = f"Dispatched via {partner.get('company_name')} — ETA {update['estimated_delivery_minutes']} min"
+        logger.info(f"DISPATCH order={oid} partner={partner['id']} ({partner.get('company_name')}) chosen_by={'vendor' if data.delivery_partner_id else 'auto'}")
     await db.orders.update_one({"id": oid}, {"$set": update})
     await db.notifications.insert_one({
         "id": str(uuid.uuid4()), "user_id": order.get("customer_id") or order.get("user_id"),
         "title": "Order Update", "body": notif_body,
-        "type": "order", "read": False,
+        "type": "order", "data": {"order_id": oid},
+        "read": False,
         "created_at": datetime.now(timezone.utc).isoformat()
     })
-    return {"success": True, **update}
+    return {"success": True, **update, "phase": normalize_status(update["status"])}
+
+# ===== CUSTOMER: Confirm Receipt =====
+@api.post("/orders/{oid}/confirm-receipt")
+async def customer_confirm_receipt(oid: str, data: OrderConfirmReceipt, user = Depends(get_current_user)):
+    """Customer confirms they received the order. Locks return eligibility.
+    Money transfer to vendor wallet would be triggered here in production.
+    """
+    order = await db.orders.find_one({"id": oid}, {"_id": 0})
+    if not order:
+        raise HTTPException(404, "Order not found")
+    customer_id = order.get("customer_id") or order.get("user_id")
+    if customer_id != user["id"] and user["role"] != "admin":
+        raise HTTPException(403, "Not your order")
+    phase = normalize_status(order.get("status", "new"))
+    if phase != "delivered":
+        raise HTTPException(400, f"Cannot confirm: order phase is '{phase}', expected 'delivered'")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    update: dict = {
+        "status": "confirmed",
+        "receipt_confirmed_at": now_iso,
+        "return_eligible": False,  # Once confirmed, no returns
+        "updated_at": now_iso,
+    }
+    if data.rating and 1 <= data.rating <= 5:
+        update["customer_rating"] = data.rating
+    await db.orders.update_one({"id": oid}, {"$set": update})
+    # Notify vendor that funds will be released
+    vendor_user_id = order.get("vendor_user_id") or order.get("vendor_owner_id")
+    if vendor_user_id:
+        await db.notifications.insert_one({
+            "id": str(uuid.uuid4()), "user_id": vendor_user_id,
+            "type": "order_confirmed",
+            "title": "Customer confirmed receipt",
+            "body": f"Order #{oid[:8]} confirmed by customer. Funds will be released soon.",
+            "data": {"order_id": oid},
+            "read": False,
+            "created_at": now_iso,
+        })
+    return {"success": True, "status": "confirmed", "phase": "confirmed", "return_eligible": False}
+
+# ===== CUSTOMER: Request a return (within 24h of delivery, not yet confirmed) =====
+class ReturnRequestBody(BaseModel):
+    reason: str = ""
+
+@api.post("/orders/{oid}/request-return")
+async def customer_request_return(oid: str, data: ReturnRequestBody, user = Depends(get_current_user)):
+    """Customer asks for a return. Validated by the same 24-hour window logic.
+    Creates an admin notification + sets a return_status on the order."""
+    order = await db.orders.find_one({"id": oid}, {"_id": 0})
+    if not order:
+        raise HTTPException(404, "Order not found")
+    customer_id = order.get("customer_id") or order.get("user_id")
+    if customer_id != user["id"] and user["role"] != "admin":
+        raise HTTPException(403, "Not your order")
+    phase = normalize_status(order.get("status", "new"))
+    if phase == "confirmed":
+        raise HTTPException(400, "Already confirmed — returns locked")
+    if phase != "delivered":
+        raise HTTPException(400, f"Cannot return: order phase is '{phase}'")
+    # Check 24h window
+    delivered_at = order.get("delivered_at") or order.get("updated_at")
+    if delivered_at:
+        try:
+            dt = datetime.fromisoformat(delivered_at.replace("Z", "+00:00"))
+            if (datetime.now(timezone.utc) - dt).total_seconds() > 86400:
+                raise HTTPException(400, "24-hour return window has expired")
+        except ValueError:
+            pass
+    now = datetime.now(timezone.utc).isoformat()
+    await db.orders.update_one({"id": oid}, {"$set": {
+        "return_requested": True,
+        "return_status": "pending_admin_review",
+        "return_reason": data.reason,
+        "return_requested_at": now,
+        "updated_at": now,
+    }})
+    # Notify all admins
+    admins = await db.users.find({"role": "admin"}).to_list(50)
+    for adm in admins:
+        await db.notifications.insert_one({
+            "id": str(uuid.uuid4()), "user_id": adm["id"],
+            "type": "return_request",
+            "title": "Return request received",
+            "body": f"Customer requested a return on order #{oid[:8]}. Reason: {data.reason or 'Not specified'}",
+            "data": {"order_id": oid, "reason": data.reason},
+            "read": False, "created_at": now,
+        })
+    return {"success": True, "return_status": "pending_admin_review"}
+
+# ===== CUSTOMER: Return Eligibility (24h after delivery, only if NOT confirmed) =====
+@api.get("/orders/{oid}/return-eligibility")
+async def get_return_eligibility(oid: str, user = Depends(get_current_user)):
+    order = await db.orders.find_one({"id": oid}, {"_id": 0})
+    if not order:
+        raise HTTPException(404, "Order not found")
+    customer_id = order.get("customer_id") or order.get("user_id")
+    if customer_id != user["id"] and user["role"] != "admin":
+        raise HTTPException(403, "Not your order")
+    phase = normalize_status(order.get("status", "new"))
+    if phase == "confirmed":
+        return {"eligible": False, "reason": "Already confirmed receipt — returns locked.", "hours_remaining": 0, "phase": phase}
+    if phase != "delivered":
+        return {"eligible": False, "reason": f"Order is in '{phase}' phase, must be 'delivered' to return.", "hours_remaining": 0, "phase": phase}
+    # Within 24h of delivery?
+    delivered_at = order.get("delivered_at") or order.get("updated_at")
+    if not delivered_at:
+        return {"eligible": False, "reason": "Missing delivery timestamp", "hours_remaining": 0, "phase": phase}
+    try:
+        dt = datetime.fromisoformat(delivered_at.replace("Z", "+00:00"))
+    except Exception:
+        return {"eligible": False, "reason": "Invalid delivery timestamp", "hours_remaining": 0, "phase": phase}
+    now = datetime.now(timezone.utc)
+    hours_passed = (now - dt).total_seconds() / 3600
+    hours_remaining = max(0.0, 24.0 - hours_passed)
+    eligible = hours_remaining > 0
+    return {
+        "eligible": eligible,
+        "reason": "Within 24h return window" if eligible else "24-hour return window has expired",
+        "hours_remaining": round(hours_remaining, 2),
+        "phase": phase,
+        "delivered_at": delivered_at,
+    }
+
+# ===== ADMIN: comprehensive orders tracking (with phase + filter) =====
+@api.get("/admin/orders/tracking")
+async def admin_orders_tracking(phase: Optional[str] = None, user = Depends(admin_only)):
+    """Admin: list ALL orders with normalized phase + filter by phase if provided.
+    Phases: pending, preparing, in_transit, delivered, confirmed, cancelled.
+    """
+    query: dict = {}
+    if phase:
+        # Find raw statuses that map to this phase
+        raw_statuses = [s for s, p in _STATUS_PHASE.items() if p == phase]
+        if raw_statuses:
+            query["status"] = {"$in": raw_statuses}
+    orders = await db.orders.find(query, {"_id": 0}).sort("created_at", -1).to_list(500)
+    # Compute counts per phase for the tab UI
+    by_phase: dict = {"pending": 0, "preparing": 0, "in_transit": 0, "delivered": 0, "confirmed": 0, "cancelled": 0}
+    for o in orders:
+        p = normalize_status(o.get("status", ""))
+        by_phase[p] = by_phase.get(p, 0) + 1
+        o["phase"] = p
+    return {"orders": orders, "by_phase": by_phase, "total": len(orders)}
+
+# (legacy code path retained for backward compatibility)
+
 
 # ===== PARTNER WEBHOOK (status updates pushed FROM company TO us) =====
 @api.post("/delivery/webhook/status")

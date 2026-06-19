@@ -9,7 +9,7 @@ import { useAuthGuard } from '../src/useAuthGuard';
 import { colors, radius, space } from '../src/theme';
 import AppHeader from '../components/AppHeader';
 
-type Tab = 'overview' | 'users' | 'vendors' | 'pending-vendors' | 'products' | 'pending-products' | 'orders' | 'reviews' | 'ads' | 'partners' | 'plans' | 'subscriptions' | 'commission' | 'contact' | 'banking' | 'coupons';
+type Tab = 'overview' | 'users' | 'vendors' | 'pending-vendors' | 'products' | 'pending-products' | 'orders' | 'tracking' | 'reviews' | 'ads' | 'partners' | 'plans' | 'subscriptions' | 'commission' | 'contact' | 'banking' | 'coupons';
 
 export default function Admin() {
   const router = useRouter();
@@ -50,6 +50,7 @@ export default function Admin() {
       else if (tab === 'products') path = '/products?include_pending=true';
       else if (tab === 'pending-products') path = '/admin/products/pending';
       else if (tab === 'orders') path = '/admin/orders';
+      else if (tab === 'tracking') path = '/admin/orders/tracking';
       else if (tab === 'reviews') path = '/reviews';
       else if (tab === 'plans') path = '/vendor-plans';
       else if (tab === 'partners') path = '/delivery/partners';
@@ -68,7 +69,12 @@ export default function Admin() {
         setContact(r); setLoading(false); return;
       }
       const list = await api(path);
-      setData(list || []);
+      // Tracking endpoint returns {orders, by_phase, total} — unwrap
+      if (tab === 'tracking' && list && list.orders) {
+        setData(list.orders);
+      } else {
+        setData(list || []);
+      }
     } catch (e: any) { console.warn(e); }
     setLoading(false);
   };
@@ -285,6 +291,7 @@ export default function Admin() {
     { k: 'vendors', l: lang === 'ar' ? 'بائعون' : 'Vendors', i: 'storefront' },
     { k: 'products', l: lang === 'ar' ? 'منتجات' : 'Products', i: 'cube' },
     { k: 'orders', l: lang === 'ar' ? 'طلبات' : 'Orders', i: 'receipt' },
+    { k: 'tracking', l: lang === 'ar' ? '🗺️ تتبع الطلبات' : '🗺️ Order Tracking', i: 'map' },
     { k: 'reviews', l: lang === 'ar' ? 'تقييمات' : 'Reviews', i: 'star' },
     { k: 'ads', l: lang === 'ar' ? 'إعلانات' : 'Ads', i: 'megaphone' },
     { k: 'coupons', l: lang === 'ar' ? '🎟️ كوبونات' : '🎟️ Coupons', i: 'pricetag' },
@@ -625,6 +632,46 @@ export default function Admin() {
             </View>
           </ItemCard>
         ))}
+
+        {/* ============ ORDER TRACKING (4-phase view) ============ */}
+        {tab === 'tracking' && (
+          <>
+            {data.map((o: any) => {
+              const PHASE_COLORS: any = { pending: '#FFB347', preparing: '#7BBED8', in_transit: '#E8B86C', delivered: colors.primary, confirmed: '#82C875', cancelled: '#D87B7B' };
+              const ph = o.phase || 'pending';
+              return (
+                <ItemCard key={o.id}>
+                  <View style={[styles.rowTop, { flexDirection: 'row' }]}>
+                    <MaterialCommunityIcons name="package-variant" size={28} color={PHASE_COLORS[ph] || colors.textDim} />
+                    <View style={{ flex: 1, marginHorizontal: 8 }}>
+                      <Text style={styles.itemTitle}>#{o.id.slice(0, 8)} — ${o.total}</Text>
+                      <Text style={styles.itemMeta}>{lang === 'ar' ? 'العميل:' : 'Customer:'} {o.customer_name || '—'} • {o.phone || '—'}</Text>
+                      <Text style={styles.itemMeta}>📍 {o.city || '—'}, {o.country || '—'}</Text>
+                      {o.delivery_partner_name ? (
+                        <Text style={styles.itemMeta}>🚚 {o.delivery_partner_name} {o.estimated_delivery_minutes ? `• ETA ${o.estimated_delivery_minutes}m` : ''}</Text>
+                      ) : null}
+                      <View style={[styles.statusPill, { backgroundColor: (PHASE_COLORS[ph] || '#777') + '33', alignSelf: 'flex-start', marginTop: 6 }]}>
+                        <Text style={[styles.statusPillTxt, { color: PHASE_COLORS[ph] || '#777' }]}>{ph}</Text>
+                      </View>
+                      {o.return_requested ? (
+                        <View style={[styles.statusPill, { backgroundColor: '#D87B7B33', alignSelf: 'flex-start', marginTop: 4 }]}>
+                          <Text style={[styles.statusPillTxt, { color: '#D87B7B' }]}>↩️ {lang === 'ar' ? 'طلب استرجاع' : 'Return Requested'}</Text>
+                        </View>
+                      ) : null}
+                      <Text style={[styles.itemMeta, { marginTop: 6, fontSize: 10 }]}>{new Date(o.created_at).toLocaleString()}</Text>
+                    </View>
+                    <TouchableOpacity onPress={() => router.push(`/track/${o.id}` as any)} style={[styles.actionBtn, { borderColor: colors.primary + '55' }]}>
+                      <Ionicons name="eye" size={16} color={colors.primary} />
+                    </TouchableOpacity>
+                  </View>
+                </ItemCard>
+              );
+            })}
+            {data.length === 0 && !loading && (
+              <Text style={[styles.itemMeta, { textAlign: 'center', marginTop: 24 }]}>{lang === 'ar' ? 'لا توجد طلبات' : 'No orders'}</Text>
+            )}
+          </>
+        )}
 
         {/* ============ REVIEWS ============ */}
         {tab === 'reviews' && data.map((r: any) => (
