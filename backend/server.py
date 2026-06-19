@@ -2382,12 +2382,6 @@ async def delete_ad(aid: str, user = Depends(get_current_user)):
     await db.sponsored_ads.delete_one({"id": aid})
     return {"success": True}
 
-# ============ FULL CRUD: PARTNERS ============
-@api.delete("/delivery/partners/{pid}")
-async def delete_partner(pid: str, user = Depends(admin_only)):
-    await db.delivery_partners.delete_one({"id": pid})
-    return {"success": True}
-
 # ============ ADMIN ============
 @api.get("/admin/stats")
 async def admin_stats(user = Depends(admin_only)):
