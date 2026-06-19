@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Image, ActivityIndicator, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -7,15 +7,17 @@ import { useI18n } from '../src/i18n';
 import { useAuth } from '../src/auth';
 import { useAuthGuard } from '../src/useAuthGuard';
 import { colors, radius, space } from '../src/theme';
+import { pickImageAsBase64 } from '../src/imagePicker';
 
 export default function Profile() {
   const router = useRouter();
   const { t, isRTL, lang } = useI18n();
-  const { user, logout, api } = useAuth();
+  const { user, logout, api, refreshUser } = useAuth();
   const guard = useAuthGuard();
   const [orders, setOrders] = useState<any[]>([]);
   const [activeSub, setActiveSub] = useState<any>(null);
   const [myVendor, setMyVendor] = useState<any>(null);
+  const [uploading, setUploading] = useState<'profile' | 'cover' | null>(null);
 
   useEffect(() => {
     if (!guard.ready || !user) return;
@@ -31,6 +33,24 @@ export default function Profile() {
     }
   }, [guard.ready, user]);
 
+  const uploadImage = async (kind: 'profile' | 'cover') => {
+    const aspect: [number, number] = kind === 'profile' ? [1, 1] : [3, 1];
+    const picked = await pickImageAsBase64({ aspect, quality: 0.7, maxBytes: 5 * 1024 * 1024 });
+    if (!picked) return;
+    setUploading(kind);
+    try {
+      const body: any = {};
+      if (kind === 'profile') body.profile_image = picked.dataUri;
+      else body.cover_image = picked.dataUri;
+      await api('/users/me/media', { method: 'PUT', body: JSON.stringify(body) });
+      await refreshUser?.();
+      Alert.alert('✓', lang === 'ar' ? 'تم تحديث الصورة' : 'Image updated');
+    } catch (e: any) {
+      Alert.alert(lang === 'ar' ? 'فشل التحديث' : 'Update failed', e?.message || 'Error');
+    }
+    setUploading(null);
+  };
+
   if (!user) return null;
 
   return (
@@ -41,12 +61,46 @@ export default function Profile() {
         </TouchableOpacity>
         <Text style={styles.title}>{t('profile')}</Text><View style={{ width: 40 }} />
       </View>
-      <ScrollView contentContainerStyle={{ padding: space.lg }}>
+      <ScrollView contentContainerStyle={{ padding: 0 }}>
+        {/* Cover + profile header */}
+        <View style={styles.coverWrap}>
+          {user.cover_image ? (
+            <Image source={{ uri: user.cover_image }} style={styles.coverImg} />
+          ) : (
+            <View style={[styles.coverImg, styles.coverPlaceholder]}>
+              <Ionicons name="image-outline" size={40} color={colors.textDim} />
+              <Text style={styles.coverHint}>{lang === 'ar' ? 'أضف صورة غلاف' : 'Add a cover photo'}</Text>
+            </View>
+          )}
+          <TouchableOpacity testID="edit-cover" style={[styles.coverBtn, { right: 12 }]} onPress={() => uploadImage('cover')}>
+            {uploading === 'cover' ? <ActivityIndicator color="#fff" size="small" /> : (
+              <>
+                <Ionicons name="camera" size={14} color="#fff" />
+                <Text style={styles.coverBtnTxt}>{lang === 'ar' ? 'تغيير الغلاف' : 'Edit cover'}</Text>
+              </>
+            )}
+          </TouchableOpacity>
+        </View>
+
+        <View style={styles.avatarRow}>
+          <View style={styles.avatarWrap}>
+            {user.profile_image ? (
+              <Image source={{ uri: user.profile_image }} style={styles.avatarImg} />
+            ) : (
+              <View style={styles.avatarFallback}><Text style={styles.avatarTxt}>{user.full_name?.[0]?.toUpperCase()}</Text></View>
+            )}
+            <TouchableOpacity testID="edit-avatar" style={styles.avatarBtn} onPress={() => uploadImage('profile')}>
+              {uploading === 'profile' ? <ActivityIndicator color="#fff" size="small" /> : <Ionicons name="camera" size={14} color="#fff" />}
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        <View style={{ paddingHorizontal: space.lg, paddingTop: 8, paddingBottom: space.lg }}>
         <View style={styles.userCard}>
-          <View style={styles.avatar}><Text style={styles.avatarTxt}>{user.full_name?.[0]?.toUpperCase()}</Text></View>
           <Text style={styles.userName}>{user.full_name}</Text>
           <Text style={styles.userMeta}>{user.email}</Text>
           <View style={styles.roleBadge}><Text style={styles.roleTxt}>{user.role.toUpperCase()}</Text></View>
+          {user.bio ? <Text style={styles.userBio}>{user.bio}</Text> : null}
         </View>
 
         {user.role === 'admin' && (
@@ -131,6 +185,7 @@ export default function Profile() {
           <Ionicons name="log-out" size={18} color={colors.danger} />
           <Text style={styles.logoutTxt}>{t('logout')}</Text>
         </TouchableOpacity>
+        </View>
       </ScrollView>
     </SafeAreaView>
   );
@@ -140,10 +195,24 @@ const styles = StyleSheet.create({
   header: { justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: space.lg, paddingVertical: space.md },
   iconBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: colors.card, alignItems: 'center', justifyContent: 'center' },
   title: { color: colors.text, fontSize: 20, fontWeight: '800' },
-  userCard: { alignItems: 'center', padding: space.xl, backgroundColor: colors.card, borderRadius: radius.lg },
+  // Cover + avatar header
+  coverWrap: { width: '100%', height: 180, backgroundColor: colors.card, position: 'relative', overflow: 'hidden' },
+  coverImg: { width: '100%', height: '100%' },
+  coverPlaceholder: { alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: colors.cardHi },
+  coverHint: { color: colors.textDim, fontSize: 12 },
+  coverBtn: { position: 'absolute', bottom: 12, paddingHorizontal: 12, paddingVertical: 8, backgroundColor: 'rgba(0,0,0,0.65)', borderRadius: 20, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  coverBtnTxt: { color: '#fff', fontSize: 11, fontWeight: '700' },
+  avatarRow: { paddingHorizontal: space.lg, marginTop: -50, alignItems: 'flex-start' },
+  avatarWrap: { width: 100, height: 100, borderRadius: 50, position: 'relative', borderWidth: 4, borderColor: colors.bg, backgroundColor: colors.bg },
+  avatarImg: { width: '100%', height: '100%', borderRadius: 50 },
+  avatarFallback: { width: '100%', height: '100%', borderRadius: 50, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' },
+  avatarBtn: { position: 'absolute', bottom: 0, right: 0, width: 30, height: 30, borderRadius: 15, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: colors.bg },
+  // User card
+  userCard: { alignItems: 'flex-start', padding: space.md, backgroundColor: colors.card, borderRadius: radius.lg, marginTop: 8 },
   avatar: { width: 80, height: 80, borderRadius: 40, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' },
-  avatarTxt: { color: colors.primaryText, fontWeight: '900', fontSize: 32 },
-  userName: { color: colors.text, fontSize: 20, fontWeight: '800', marginTop: 12 },
+  avatarTxt: { color: colors.primaryText, fontWeight: '900', fontSize: 36 },
+  userName: { color: colors.text, fontSize: 20, fontWeight: '800' },
+  userBio: { color: colors.textDim, fontSize: 13, marginTop: 6, lineHeight: 18 },
   userMeta: { color: colors.textDim, fontSize: 13, marginTop: 2 },
   roleBadge: { marginTop: 10, backgroundColor: colors.cardHi, paddingHorizontal: 12, paddingVertical: 4, borderRadius: radius.full },
   roleTxt: { color: colors.primary, fontSize: 11, fontWeight: '800', letterSpacing: 1 },

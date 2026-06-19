@@ -55,7 +55,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(null); setToken(null);
   };
 
-  return <AuthCtx.Provider value={{ user, token, ready, login, register, logout, api }}>{children}</AuthCtx.Provider>;
+  const refreshUser = async () => {
+    if (!token) return null;
+    try {
+      const u = await api('/auth/me');
+      if (u && u.id) {
+        await AsyncStorage.setItem('user', JSON.stringify(u));
+        setUser(u);
+        return u;
+      }
+    } catch (_e) { /* ignore */ }
+    return null;
+  };
+
+  return <AuthCtx.Provider value={{ user, token, ready, login, register, logout, api, refreshUser }}>{children}</AuthCtx.Provider>;
 };
 
 export const useAuth = () => useContext(AuthCtx);

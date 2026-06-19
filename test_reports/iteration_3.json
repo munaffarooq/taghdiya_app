@@ -1,0 +1,51 @@
+{
+  "summary": "Phase 1 backend regression: 29/29 pytest PASS (100%). All NEW endpoints verified end-to-end against the public preview URL with real admin/vendor/customer logins. PUT /api/users/me/media: bio-only, profile_image data URI, cover_image URL, persistence via GET /api/auth/me, 400 on invalid format, 413 on >2MB profile image, 400 on empty body, bio truncated to 500 chars, and CRITICALLY verified that password_hash / hashed_password / password are NOT leaked in the response. POST /api/admin/delivery/partners: 401/403 for non-admin & unauth, admin creates active partner with auto api_key (64 chars), pending status gets empty api_key. Lifecycle (approve/reject/get/delete): admin-only enforcement, 404 on unknown id, approve generates api_key + flips status=active, reject persists reject_reason and approval_status=rejected, delete returns {success,deleted_id} and GET-after-DELETE returns 404. POST /api/delivery/partner-apply (UPDATED): accepts all 5 document URL fields and creates partner_apply notifications for every admin. PUT /api/delivery/partners/{pid} (UPDATED): new fields (company_name, contact_person, phone, country, city, fleet_size, doc URLs, reject_reason) persist; old-style payload (status, commission_percent) still works and activation auto-sets approval_status=approved. Pending list (/api/admin/partners/pending) returns newly-applied partners. The duplicate stub DELETE /delivery/partners/{pid} at server.py:2386 does NOT shadow the proper handler — the first-registered route at server.py:2016 wins (404 verified) — but the duplicate is dead code that should be removed to avoid future regressions.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {
+        "endpoint": "DELETE /api/delivery/partners/{pid}",
+        "issue": "Duplicate route definition at server.py:2386 (stub returning {success:true} with no 404/active-order checks) shadows nothing today because FastAPI's APIRouter uses the FIRST match, but it is dead code and a regression risk. Recommend deleting lines 2385-2389."
+      },
+      {
+        "endpoint": "POST /api/delivery/partner-apply",
+        "issue": "No size/format validation on the 5 document URL fields (commercial_registration_url, etc.). If clients submit large base64 payloads, MongoDB documents could exceed the 16MB limit. Consider adding the same size check used in /users/me/media."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_phase1_new_endpoints.py",
+    "/app/backend/tests/conftest.py",
+    "/app/test_reports/pytest/iteration_3_results.xml"
+  ],
+  "action_items": [
+    "Optional cleanup: delete the duplicate `@api.delete('/delivery/partners/{pid}')` stub at server.py:2385-2389 — its body lacks the 404 and active-orders checks present in the canonical handler at line 2016.",
+    "Optional hardening: enforce size limit on document URL fields in DeliveryCompanyApplyRequest / PartnerDirectCreate / DeliveryCompanyUpdate (same pattern as profile_image)."
+  ],
+  "critical_code_review_comments": [
+    "server.py:540-566 (update_my_media) — Correct: response is fetched fresh with projection {hashed_password:0, password_hash:0, password:0}; the previously reported leak is fixed. The 400/413/empty-body validations all behave as specified.",
+    "server.py:1973-1988 (admin_create_partner) — Correctly generates a 64-char api_key only when status='active'; approval_status hard-coded to 'approved' as designed. Note: the response still includes the api_key (intentional for admin-direct create — distinct from GET /partners/{id} which strips it).",
+    "server.py:2002-2014 (update_partner) — When status transitions to 'active' and there's no existing api_key, both api_key and approval_status='approved' are set. Old-style payloads (status/commission_percent only) continue to work.",
+    "server.py:2016-2030 (delete_partner) — Correctly 404s on unknown id and 400s on active orders (status in dispatched/in_transit/out_for_delivery). Response includes deleted_id as specified.",
+    "server.py:2032-2062 (approve/reject) — Both endpoints 404 on unknown id, persist approver/rejecter ids, and reject stores reject_reason. Approve only generates api_key when missing (idempotent on re-approve).",
+    "server.py:1936-1971 (partner-apply) — Documents are persisted, admin notifications are created in a try/except so a notification failure does not break the apply. Coverage_cities falls back to [city] when coverage_areas is empty — good UX default.",
+    "server.py:2386-2389 — DUPLICATE DELETE handler is dead code; remove."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_phase1_new_endpoints.py (new — 29 test cases covering all 9 endpoints + duplicate-route smoke)"
+  ],
+  "success_rate": {
+    "backend": "100% (29/29 phase-1 suite)",
+    "frontend": "not tested this iteration (per request)"
+  },
+  "seed_data_creation": "All test partners are created with TEST_ prefix and deleted in the same test (try/finally). One exception: TestPartnerApplyUpdated::test_apply_minimal_still_works leaves a TEST_min_* pending partner behind (no admin context to clean up inside that test). Cleanup query: db.delivery_partners.delete_many({\"company_name\": {\"$regex\": \"^TEST_\"}}).",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Phase-1 endpoints (user media + partner lifecycle) are fully green. Tests live at /app/backend/tests/test_phase1_new_endpoints.py and reuse conftest.py fixtures (admin/vendor/customer tokens) from iteration_2. Run with `pytest /app/backend/tests/test_phase1_new_endpoints.py -v --junitxml=/app/test_reports/pytest/iteration_N_results.xml`. Two minor non-blockers reported: a dead-code duplicate DELETE handler at server.py:2386 and missing size validation on partner document fields. The duplicate handler does NOT currently break anything (FastAPI picks the first-registered route, verified)."
+}

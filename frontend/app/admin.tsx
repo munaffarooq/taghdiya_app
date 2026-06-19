@@ -146,12 +146,34 @@ export default function Admin() {
           await api('/vendor-plans', { method: 'POST', body: editItem });
         }
       } else if (tab === 'partners') {
-        await api(`/delivery/partners/${editItem.id}`, { method: 'PUT', body: {
-          status: editItem.status, commission_percent: parseFloat(editItem.commission_percent),
-          coverage_cities: typeof editItem.coverage_cities === 'string' ? editItem.coverage_cities.split(',').map((s: string) => s.trim()) : editItem.coverage_cities,
+        const payload: any = {
+          company_name: editItem.company_name,
+          contact_person: editItem.contact_person || '',
+          email: editItem.email,
+          phone: editItem.phone || '',
+          country: editItem.country || '',
+          city: editItem.city || '',
+          fleet_size: parseInt(editItem.fleet_size) || 1,
+          status: editItem.status || 'active',
+          commission_percent: parseFloat(editItem.commission_percent) || 15,
+          coverage_cities: typeof editItem.coverage_cities === 'string' ? editItem.coverage_cities.split(',').map((s: string) => s.trim()).filter(Boolean) : (editItem.coverage_cities || []),
           avg_delivery_time_minutes: parseInt(editItem.avg_delivery_time_minutes) || 30,
-          rating: parseFloat(editItem.rating) || 0
-        }});
+          rating: parseFloat(editItem.rating) || 0,
+          commercial_registration_url: editItem.commercial_registration_url,
+          business_license_url: editItem.business_license_url,
+          national_id_url: editItem.national_id_url,
+          tax_card_url: editItem.tax_card_url,
+          company_logo_url: editItem.company_logo_url,
+        };
+        if (editItem.__new || !editItem.id) {
+          if (!payload.company_name || !payload.email || !payload.city) {
+            Alert.alert('!', lang === 'ar' ? 'الاسم والبريد والمدينة مطلوبة' : 'Name, email, city required');
+            return;
+          }
+          await api('/admin/delivery/partners', { method: 'POST', body: payload });
+        } else {
+          await api(`/delivery/partners/${editItem.id}`, { method: 'PUT', body: payload });
+        }
       } else if (tab === 'ads') {
         await api(`/ads/${editItem.id}`, { method: 'PUT', body: {
           title: editItem.title, title_ar: editItem.title_ar, image_url: editItem.image_url,
@@ -274,7 +296,7 @@ export default function Admin() {
     { k: 'banking', l: lang === 'ar' ? 'بنك' : 'Banking', i: 'card' },
   ];
 
-  const CREATABLE: Tab[] = ['users', 'products', 'plans'];
+  const CREATABLE: Tab[] = ['users', 'products', 'plans', 'partners', 'coupons', 'ads'];
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
@@ -647,12 +669,46 @@ export default function Admin() {
               <MaterialCommunityIcons name="truck" size={28} color={p.status === 'active' ? colors.primary : colors.textMuted} />
               <View style={{ flex: 1, marginHorizontal: 8 }}>
                 <Text style={styles.itemTitle}>{p.company_name}</Text>
-                <Text style={styles.itemMeta}>{p.city}, {p.country} • Fleet: {p.fleet_size}</Text>
+                <Text style={styles.itemMeta}>👤 {p.contact_person || '—'} • 📧 {p.email}</Text>
+                <Text style={styles.itemMeta}>📞 {p.phone || '—'} • {p.city}, {p.country} • Fleet: {p.fleet_size}</Text>
                 <Text style={styles.itemMeta}>💰 {p.commission_percent}% • ⏱ {p.avg_delivery_time_minutes}m • ⭐ {p.rating?.toFixed?.(1)}</Text>
-                <Text style={styles.itemMeta}>📍 {(p.coverage_cities || []).join(', ')}</Text>
-                <View style={[styles.statusPill, { backgroundColor: p.status === 'active' ? colors.primary + '33' : '#FFB34733', alignSelf: 'flex-start', marginTop: 4 }]}>
-                  <Text style={[styles.statusPillTxt, { color: p.status === 'active' ? colors.primary : '#FFB347' }]}>{p.status}</Text>
+                <Text style={styles.itemMeta}>📍 {lang === 'ar' ? 'المناطق:' : 'Coverage:'} {(p.coverage_cities || []).join(', ') || (lang === 'ar' ? 'لا توجد' : 'None')}</Text>
+                <View style={{ flexDirection: 'row', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                  <View style={[styles.statusPill, { backgroundColor: p.status === 'active' ? colors.primary + '33' : p.status === 'rejected' ? '#D87B7B33' : '#FFB34733' }]}>
+                    <Text style={[styles.statusPillTxt, { color: p.status === 'active' ? colors.primary : p.status === 'rejected' ? '#D87B7B' : '#FFB347' }]}>{p.status}</Text>
+                  </View>
+                  {p.commercial_registration_url ? (
+                    <View style={[styles.statusPill, { backgroundColor: '#7BBED833' }]}>
+                      <Text style={[styles.statusPillTxt, { color: '#7BBED8' }]}>📄 {lang === 'ar' ? 'سجل تجاري' : 'CR'}</Text>
+                    </View>
+                  ) : null}
+                  {p.business_license_url ? (
+                    <View style={[styles.statusPill, { backgroundColor: '#7BBED833' }]}>
+                      <Text style={[styles.statusPillTxt, { color: '#7BBED8' }]}>📄 {lang === 'ar' ? 'ترخيص' : 'License'}</Text>
+                    </View>
+                  ) : null}
+                  {p.national_id_url ? (
+                    <View style={[styles.statusPill, { backgroundColor: '#7BBED833' }]}>
+                      <Text style={[styles.statusPillTxt, { color: '#7BBED8' }]}>📄 {lang === 'ar' ? 'هوية' : 'ID'}</Text>
+                    </View>
+                  ) : null}
                 </View>
+                {(p.status === 'pending' || p.approval_status === 'pending') && (
+                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                    <TouchableOpacity testID={`approve-${p.id}`} style={[styles.smallBtn, { backgroundColor: colors.primary }]} onPress={async () => {
+                      try { await api(`/delivery/partners/${p.id}/approve`, { method: 'POST' }); reload(); Alert.alert('✓', lang === 'ar' ? 'تمت الموافقة' : 'Approved'); } catch (e: any) { Alert.alert('Error', e.message); }
+                    }}>
+                      <Ionicons name="checkmark-circle" size={14} color={colors.primaryText} />
+                      <Text style={[styles.smallBtnTxt, { color: colors.primaryText }]}>{lang === 'ar' ? 'موافقة' : 'Approve'}</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity testID={`reject-${p.id}`} style={[styles.smallBtn, { backgroundColor: '#D87B7B' }]} onPress={async () => {
+                      try { await api(`/delivery/partners/${p.id}/reject?reason=${encodeURIComponent('Documents incomplete')}`, { method: 'POST' }); reload(); Alert.alert('✓', lang === 'ar' ? 'تم الرفض' : 'Rejected'); } catch (e: any) { Alert.alert('Error', e.message); }
+                    }}>
+                      <Ionicons name="close-circle" size={14} color="#fff" />
+                      <Text style={[styles.smallBtnTxt, { color: '#fff' }]}>{lang === 'ar' ? 'رفض' : 'Reject'}</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
               </View>
               <ActionBtns onEdit={() => openEdit(p)} onDelete={() => confirmDelete(p.company_name, () => deleteItem(p))} />
             </View>
@@ -789,18 +845,32 @@ export default function Admin() {
               )}
               {editItem && tab === 'partners' && (
                 <>
+                  <Field label={lang === 'ar' ? 'اسم الشركة *' : 'Company Name *'} value={editItem.company_name || ''} onChange={(v: string) => setEditItem({ ...editItem, company_name: v })} />
+                  <Field label={lang === 'ar' ? 'الشخص المسؤول' : 'Contact Person'} value={editItem.contact_person || ''} onChange={(v: string) => setEditItem({ ...editItem, contact_person: v })} />
+                  <Field label="Email *" value={editItem.email || ''} onChange={(v: string) => setEditItem({ ...editItem, email: v })} kb="email-address" />
+                  <Field label={lang === 'ar' ? 'الهاتف' : 'Phone'} value={editItem.phone || ''} onChange={(v: string) => setEditItem({ ...editItem, phone: v })} kb="phone-pad" />
+                  <Field label={lang === 'ar' ? 'البلد' : 'Country'} value={editItem.country || ''} onChange={(v: string) => setEditItem({ ...editItem, country: v })} />
+                  <Field label={lang === 'ar' ? 'المدينة *' : 'City *'} value={editItem.city || ''} onChange={(v: string) => setEditItem({ ...editItem, city: v })} />
+                  <Field label={lang === 'ar' ? 'حجم الأسطول' : 'Fleet Size'} value={String(editItem.fleet_size || 1)} onChange={(v: string) => setEditItem({ ...editItem, fleet_size: v })} kb="numeric" />
                   <Text style={styles.label}>Status</Text>
-                  <View style={[{ flexDirection: 'row', gap: 6 }]}>
-                    {['pending', 'active', 'suspended'].map(s => (
+                  <View style={[{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }]}>
+                    {['pending', 'active', 'suspended', 'rejected'].map(s => (
                       <TouchableOpacity key={s} style={[styles.roleChip, editItem.status === s && styles.roleChipActive]} onPress={() => setEditItem({ ...editItem, status: s })}>
                         <Text style={[styles.roleChipTxt, editItem.status === s && { color: colors.primaryText }]}>{s}</Text>
                       </TouchableOpacity>
                     ))}
                   </View>
-                  <Field label="Commission %" value={String(editItem.commission_percent)} onChange={(v: string) => setEditItem({ ...editItem, commission_percent: v })} kb="numeric" />
-                  <Field label="Coverage Cities (comma-separated)" value={Array.isArray(editItem.coverage_cities) ? editItem.coverage_cities.join(', ') : editItem.coverage_cities} onChange={(v: string) => setEditItem({ ...editItem, coverage_cities: v })} />
-                  <Field label="Avg Delivery Time (min)" value={String(editItem.avg_delivery_time_minutes)} onChange={(v: string) => setEditItem({ ...editItem, avg_delivery_time_minutes: v })} kb="numeric" />
-                  <Field label="Rating (0-5)" value={String(editItem.rating)} onChange={(v: string) => setEditItem({ ...editItem, rating: v })} kb="numeric" />
+                  <Field label={lang === 'ar' ? 'العمولة %' : 'Commission %'} value={String(editItem.commission_percent || 15)} onChange={(v: string) => setEditItem({ ...editItem, commission_percent: v })} kb="numeric" />
+                  <Field label={lang === 'ar' ? 'المناطق المغطاة (مفصولة بفواصل)' : 'Coverage Cities (comma-separated)'} value={Array.isArray(editItem.coverage_cities) ? editItem.coverage_cities.join(', ') : (editItem.coverage_cities || '')} onChange={(v: string) => setEditItem({ ...editItem, coverage_cities: v })} />
+                  <Field label={lang === 'ar' ? 'متوسط وقت التوصيل (دقيقة)' : 'Avg Delivery Time (min)'} value={String(editItem.avg_delivery_time_minutes || 30)} onChange={(v: string) => setEditItem({ ...editItem, avg_delivery_time_minutes: v })} kb="numeric" />
+                  <Field label={lang === 'ar' ? 'التقييم (0-5)' : 'Rating (0-5)'} value={String(editItem.rating || 0)} onChange={(v: string) => setEditItem({ ...editItem, rating: v })} kb="numeric" />
+
+                  <Text style={[styles.label, { marginTop: 12, fontSize: 14, fontWeight: '900', color: colors.primary }]}>{lang === 'ar' ? '📄 المستندات الثبوتية' : '📄 Verification Documents'}</Text>
+                  <DocUploadField label={lang === 'ar' ? 'السجل التجاري' : 'Commercial Registration'} value={editItem.commercial_registration_url} onPicked={(uri) => setEditItem({ ...editItem, commercial_registration_url: uri })} />
+                  <DocUploadField label={lang === 'ar' ? 'رخصة العمل' : 'Business License'} value={editItem.business_license_url} onPicked={(uri) => setEditItem({ ...editItem, business_license_url: uri })} />
+                  <DocUploadField label={lang === 'ar' ? 'بطاقة هوية المسؤول' : 'National ID'} value={editItem.national_id_url} onPicked={(uri) => setEditItem({ ...editItem, national_id_url: uri })} />
+                  <DocUploadField label={lang === 'ar' ? 'البطاقة الضريبية' : 'Tax Card'} value={editItem.tax_card_url} onPicked={(uri) => setEditItem({ ...editItem, tax_card_url: uri })} />
+                  <DocUploadField label={lang === 'ar' ? 'شعار الشركة' : 'Company Logo'} value={editItem.company_logo_url} onPicked={(uri) => setEditItem({ ...editItem, company_logo_url: uri })} />
                 </>
               )}
               {editItem && tab === 'ads' && (
@@ -917,6 +987,43 @@ const Field = ({ label, value, onChange, kb, multi, secure, disabled }: any) => 
   </View>
 );
 
+const DocUploadField = ({ label, value, onPicked }: { label: string; value?: string; onPicked: (uri: string) => void }) => {
+  const [busy, setBusy] = React.useState(false);
+  const pick = async () => {
+    try {
+      setBusy(true);
+      const { pickImageAsBase64 } = await import('../src/imagePicker');
+      const r = await pickImageAsBase64({ quality: 0.6, maxBytes: 5 * 1024 * 1024 });
+      if (r?.dataUri) onPicked(r.dataUri);
+    } catch (_e) { /* ignore */ }
+    setBusy(false);
+  };
+  const hasDoc = value && value.length > 0;
+  return (
+    <View style={{ marginBottom: 8 }}>
+      <Text style={styles.label}>{label}</Text>
+      <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+        {hasDoc && value!.startsWith('data:image') ? (
+          <Image source={{ uri: value }} style={{ width: 56, height: 56, borderRadius: 8, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border }} />
+        ) : hasDoc ? (
+          <View style={{ width: 56, height: 56, borderRadius: 8, backgroundColor: colors.card, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.border }}>
+            <Ionicons name="document-text" size={24} color={colors.primary} />
+          </View>
+        ) : null}
+        <TouchableOpacity onPress={pick} disabled={busy} style={[styles.input, { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, justifyContent: 'center' }]}>
+          {busy ? <ActivityIndicator color={colors.primary} size="small" /> : <Ionicons name={hasDoc ? 'refresh' : 'cloud-upload'} size={18} color={colors.primary} />}
+          <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>{hasDoc ? 'Replace' : 'Upload'}</Text>
+        </TouchableOpacity>
+        {hasDoc ? (
+          <TouchableOpacity onPress={() => onPicked('')} style={{ padding: 10 }}>
+            <Ionicons name="trash" size={18} color="#D87B7B" />
+          </TouchableOpacity>
+        ) : null}
+      </View>
+    </View>
+  );
+};
+
 const statStyle = StyleSheet.create({
   s: { flex: 1, backgroundColor: colors.card, padding: space.md, borderRadius: radius.lg, gap: 6, borderWidth: 1, borderColor: colors.border },
   v: { color: colors.text, fontSize: 26, fontWeight: '900' },
@@ -953,4 +1060,6 @@ const styles = StyleSheet.create({
   roleChipTxt: { color: colors.text, fontSize: 11, fontWeight: '700' },
   toggle: { padding: 10, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, alignItems: 'center', marginTop: 8 },
   toggleTxt: { color: colors.text, fontWeight: '700' },
+  smallBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 12, paddingVertical: 6, borderRadius: radius.full },
+  smallBtnTxt: { fontSize: 11, fontWeight: '800' },
 });

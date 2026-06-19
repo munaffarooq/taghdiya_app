@@ -186,15 +186,60 @@ class DeliveryCompanyApplyRequest(BaseModel):
     fleet_size: int = 1
     coverage_areas: str = ""
     message: str = ""
+    # Documents (base64 or URL) — optional at apply time
+    commercial_registration_url: Optional[str] = None
+    business_license_url: Optional[str] = None
+    national_id_url: Optional[str] = None
+    tax_card_url: Optional[str] = None
+    company_logo_url: Optional[str] = None
 
 class DeliveryCompanyUpdate(BaseModel):
-    status: Optional[Literal["pending", "active", "suspended"]] = None
+    status: Optional[Literal["pending", "active", "suspended", "rejected"]] = None
     commission_percent: Optional[float] = None
     fixed_fee_per_order: Optional[float] = None
     coverage_cities: Optional[List[str]] = None
     api_endpoint: Optional[str] = None
     avg_delivery_time_minutes: Optional[int] = None
     rating: Optional[float] = None
+    company_name: Optional[str] = None
+    contact_person: Optional[str] = None
+    phone: Optional[str] = None
+    email: Optional[EmailStr] = None
+    country: Optional[str] = None
+    city: Optional[str] = None
+    fleet_size: Optional[int] = None
+    commercial_registration_url: Optional[str] = None
+    business_license_url: Optional[str] = None
+    national_id_url: Optional[str] = None
+    tax_card_url: Optional[str] = None
+    company_logo_url: Optional[str] = None
+    reject_reason: Optional[str] = None
+
+class PartnerDirectCreate(BaseModel):
+    """Admin can create a partner directly (skipping the apply→approve flow)."""
+    company_name: str
+    contact_person: str
+    email: EmailStr
+    phone: str
+    country: str
+    city: str
+    fleet_size: int = 1
+    coverage_cities: List[str] = []
+    commission_percent: float = 15.0
+    fixed_fee_per_order: float = 0.0
+    avg_delivery_time_minutes: int = 30
+    api_endpoint: str = ""
+    commercial_registration_url: Optional[str] = None
+    business_license_url: Optional[str] = None
+    national_id_url: Optional[str] = None
+    tax_card_url: Optional[str] = None
+    company_logo_url: Optional[str] = None
+    status: Literal["pending", "active", "suspended"] = "active"
+
+class UserMediaUpdate(BaseModel):
+    profile_image: Optional[str] = None  # base64 data URI
+    cover_image: Optional[str] = None
+    bio: Optional[str] = None
 
 class OrderVendorAction(BaseModel):
     action: Literal["accept", "reject"]
@@ -491,6 +536,34 @@ async def login(data: UserLogin):
 @api.get("/auth/me")
 async def me(user = Depends(get_current_user)):
     return user
+
+@api.put("/users/me/media")
+async def update_my_media(data: UserMediaUpdate, user = Depends(get_current_user)):
+    """Update profile image, cover image, or bio for the current user.
+    Images are stored as base64 data URIs. Available to all roles."""
+    updates: dict = {}
+    if data.profile_image is not None:
+        # Validate it's a data URI (starts with data:image) or a URL
+        if data.profile_image and not (data.profile_image.startswith("data:image/") or data.profile_image.startswith("http")):
+            raise HTTPException(400, "profile_image must be a data URI (data:image/...) or URL")
+        # Limit size to ~2 MB base64 (~1.5 MB binary)
+        if len(data.profile_image or "") > 2_800_000:
+            raise HTTPException(413, "Profile image too large (max ~2MB). Please compress.")
+        updates["profile_image"] = data.profile_image
+    if data.cover_image is not None:
+        if data.cover_image and not (data.cover_image.startswith("data:image/") or data.cover_image.startswith("http")):
+            raise HTTPException(400, "cover_image must be a data URI (data:image/...) or URL")
+        if len(data.cover_image or "") > 4_500_000:
+            raise HTTPException(413, "Cover image too large (max ~3MB). Please compress.")
+        updates["cover_image"] = data.cover_image
+    if data.bio is not None:
+        updates["bio"] = data.bio[:500]
+    if not updates:
+        raise HTTPException(400, "No fields to update")
+    updates["updated_at"] = datetime.now(timezone.utc).isoformat()
+    await db.users.update_one({"id": user["id"]}, {"$set": updates})
+    fresh = await db.users.find_one({"id": user["id"]}, {"_id": 0, "hashed_password": 0, "password_hash": 0, "password": 0})
+    return fresh
 
 # ============ VENDORS ============
 @api.get("/vendors")
@@ -1866,6 +1939,7 @@ async def delivery_partner_apply(data: DeliveryCompanyApplyRequest):
         "id": str(uuid.uuid4()),
         **data.dict(),
         "status": "pending",
+        "approval_status": "pending",
         "commission_percent": 15.0,
         "fixed_fee_per_order": 0.0,
         "coverage_cities": [c.strip() for c in (data.coverage_areas or "").split(",") if c.strip()] or ([data.city] if data.city else []),
@@ -1879,11 +1953,51 @@ async def delivery_partner_apply(data: DeliveryCompanyApplyRequest):
     await db.delivery_partners.insert_one(doc)
     doc.pop("_id", None)
     doc.pop("api_key", None)
+    # Notify admins about a new shipping partner application
+    try:
+        admins = await db.users.find({"role": "admin"}).to_list(50)
+        for adm in admins:
+            await db.notifications.insert_one({
+                "id": str(uuid.uuid4()), "user_id": adm["id"],
+                "type": "partner_apply",
+                "title": "New shipping company application",
+                "body": f"{data.company_name} ({data.city}, {data.country}) — please review.",
+                "data": {"partner_id": doc["id"]},
+                "read": False,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            })
+    except Exception as _e:
+        logger.error(f"Notify admin partner-apply: {_e}")
     return {"success": True, "id": doc["id"], "message": "Application received. We will contact you within 48 hours."}
+
+@api.post("/admin/delivery/partners")
+async def admin_create_partner(data: PartnerDirectCreate, user = Depends(admin_only)):
+    """Admin creates a shipping partner directly (skipping apply→approve)."""
+    doc = {
+        "id": str(uuid.uuid4()),
+        **data.dict(),
+        "approval_status": "approved",
+        "rating": 0.0,
+        "total_deliveries": 0,
+        "api_key": uuid.uuid4().hex + uuid.uuid4().hex if data.status == "active" else "",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_by": user["id"],
+    }
+    await db.delivery_partners.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
 
 @api.get("/delivery/partners")
 async def list_partners(user = Depends(admin_only)):
     return await db.delivery_partners.find({}, {"_id": 0, "api_key": 0}).sort("created_at", -1).to_list(500)
+
+@api.get("/delivery/partners/{pid}")
+async def get_partner(pid: str, user = Depends(admin_only)):
+    """Admin: get full details of a partner including documents (but not api_key)."""
+    p = await db.delivery_partners.find_one({"id": pid}, {"_id": 0, "api_key": 0})
+    if not p:
+        raise HTTPException(404, "Partner not found")
+    return p
 
 @api.put("/delivery/partners/{pid}")
 async def update_partner(pid: str, data: DeliveryCompanyUpdate, user = Depends(admin_only)):
@@ -1893,16 +2007,73 @@ async def update_partner(pid: str, data: DeliveryCompanyUpdate, user = Depends(a
     if not p: raise HTTPException(404, "Partner not found")
     if update.get("status") == "active" and not p.get("api_key"):
         update["api_key"] = uuid.uuid4().hex + uuid.uuid4().hex  # 64-char key
+        update["approval_status"] = "approved"
     update["updated_at"] = datetime.now(timezone.utc).isoformat()
     await db.delivery_partners.update_one({"id": pid}, {"$set": update})
-    p2 = await db.delivery_partners.find_one({"id": pid}, {"_id": 0})
+    p2 = await db.delivery_partners.find_one({"id": pid}, {"_id": 0, "api_key": 0})
     return p2
+
+@api.delete("/delivery/partners/{pid}")
+async def delete_partner(pid: str, user = Depends(admin_only)):
+    """Admin: hard-delete a shipping partner."""
+    p = await db.delivery_partners.find_one({"id": pid})
+    if not p:
+        raise HTTPException(404, "Partner not found")
+    # Check if partner has active orders
+    active_orders = await db.orders.count_documents({
+        "delivery_partner_id": pid,
+        "status": {"$in": ["dispatched", "in_transit", "out_for_delivery"]}
+    })
+    if active_orders > 0:
+        raise HTTPException(400, f"Cannot delete: {active_orders} active orders are assigned to this partner. Suspend it first.")
+    await db.delivery_partners.delete_one({"id": pid})
+    return {"success": True, "deleted_id": pid}
+
+@api.post("/delivery/partners/{pid}/approve")
+async def admin_approve_partner(pid: str, user = Depends(admin_only)):
+    """Approve a partner application: sets status=active + generates API key + notifies applicant."""
+    p = await db.delivery_partners.find_one({"id": pid}, {"_id": 0})
+    if not p:
+        raise HTTPException(404, "Partner not found")
+    update = {
+        "status": "active",
+        "approval_status": "approved",
+        "approved_at": datetime.now(timezone.utc).isoformat(),
+        "approved_by": user["id"],
+    }
+    if not p.get("api_key"):
+        update["api_key"] = uuid.uuid4().hex + uuid.uuid4().hex
+    await db.delivery_partners.update_one({"id": pid}, {"$set": update})
+    return {"success": True, "id": pid, "status": "active"}
+
+@api.post("/delivery/partners/{pid}/reject")
+async def admin_reject_partner(pid: str, reason: str = "", user = Depends(admin_only)):
+    """Reject a partner application with an optional reason."""
+    p = await db.delivery_partners.find_one({"id": pid})
+    if not p:
+        raise HTTPException(404, "Partner not found")
+    await db.delivery_partners.update_one({"id": pid}, {"$set": {
+        "status": "rejected",
+        "approval_status": "rejected",
+        "reject_reason": reason,
+        "rejected_at": datetime.now(timezone.utc).isoformat(),
+        "rejected_by": user["id"],
+    }})
+    return {"success": True, "id": pid, "status": "rejected"}
 
 @api.get("/delivery/partners/{pid}/api-key")
 async def reveal_api_key(pid: str, user = Depends(admin_only)):
     p = await db.delivery_partners.find_one({"id": pid}, {"_id": 0})
     if not p: raise HTTPException(404, "Not found")
     return {"id": pid, "api_key": p.get("api_key", "")}
+
+@api.get("/admin/partners/pending")
+async def admin_pending_partners(user = Depends(admin_only)):
+    """List partners awaiting approval — used by Admin Pending tab."""
+    return await db.delivery_partners.find(
+        {"$or": [{"approval_status": "pending"}, {"status": "pending"}]},
+        {"_id": 0, "api_key": 0}
+    ).sort("created_at", -1).to_list(200)
 
 # ===== AUTO-ROUTING ENGINE =====
 async def select_best_partner(city: str, country: str):
