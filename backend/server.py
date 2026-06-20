@@ -2846,7 +2846,14 @@ class PageViewBody(BaseModel):
 async def track_view(data: PageViewBody, request: Request):
     """Anonymous-tolerant view counter. Dedupes by IP+entity within 60 min."""
     import hashlib
-    ip = request.client.host if request.client else ""
+    # Behind a load balancer / ingress, request.client.host changes per proxy hop.
+    # Trust X-Forwarded-For (first IP) which is the original client.
+    xff = request.headers.get("x-forwarded-for") or request.headers.get("X-Forwarded-For") or ""
+    ip = ""
+    if xff:
+        ip = xff.split(",")[0].strip()
+    if not ip:
+        ip = (request.client.host if request.client else "")
     ip_hash = hashlib.sha256(f"{ip}-{data.id}".encode()).hexdigest()[:32]
     # Dedupe window: 1 hour
     one_hour_ago = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
