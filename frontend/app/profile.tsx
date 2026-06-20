@@ -15,6 +15,7 @@ export default function Profile() {
   const { user, logout, api, refreshUser } = useAuth();
   const guard = useAuthGuard();
   const [orders, setOrders] = useState<any[]>([]);
+  const [vendorOrders, setVendorOrders] = useState<any[]>([]);
   const [activeSub, setActiveSub] = useState<any>(null);
   const [myVendor, setMyVendor] = useState<any>(null);
   const [uploading, setUploading] = useState<'profile' | 'cover' | null>(null);
@@ -30,6 +31,8 @@ export default function Profile() {
       api('/my/vendors').then((vs: any[]) => {
         if (vs && vs.length > 0) setMyVendor(vs[0]);
       }).catch(() => {});
+      // Fetch vendor orders separately (orders FOR my products)
+      api('/vendor/orders').then(setVendorOrders).catch(() => {});
     }
   }, [guard.ready, user]);
 
@@ -178,7 +181,54 @@ export default function Profile() {
           </>
         )}
 
-        <Text style={styles.section}>{t('myOrders')} ({orders.length})</Text>
+        {/* === Vendor Store Orders (for vendor accounts) — SEPARATE section === */}
+        {(user.role === 'vendor' || user.role === 'admin') && (
+          <>
+            <Text style={styles.section}>📦 {lang === 'ar' ? 'طلبات متجري' : 'My Store Orders'} ({vendorOrders.length})</Text>
+            {vendorOrders.length === 0 ? (
+              <View style={styles.emptyCard}>
+                <Ionicons name="cube-outline" size={28} color={colors.textMuted} />
+                <Text style={styles.emptyTxt}>{lang === 'ar' ? 'لا توجد طلبات لمتجرك بعد' : 'No store orders yet'}</Text>
+              </View>
+            ) : (
+              <>
+                {vendorOrders.slice(0, 3).map((o: any) => {
+                  const phase = o.phase || 'pending';
+                  const phaseColor: any = { pending: '#FFB347', preparing: '#7BBED8', in_transit: '#E8B86C', delivered: colors.primary, confirmed: '#82C875', cancelled: '#D87B7B' };
+                  const phaseLabelAr: any = { pending: 'قيد التنفيذ', preparing: 'قيد الإعداد', in_transit: 'قيد التوصيل', delivered: 'تم التوصيل', confirmed: 'تم الاستلام', cancelled: 'ملغي' };
+                  return (
+                    <TouchableOpacity key={o.id} style={styles.orderCard} onPress={() => router.push('/vendor-dashboard' as any)}>
+                      <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <Text style={styles.orderId}>#{o.id.slice(0, 8)} • ${o.total}</Text>
+                        <View style={{ backgroundColor: (phaseColor[phase] || '#777') + '22', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
+                          <Text style={{ color: phaseColor[phase] || '#777', fontSize: 10, fontWeight: '900' }}>{lang === 'ar' ? phaseLabelAr[phase] : phase}</Text>
+                        </View>
+                      </View>
+                      <Text style={styles.orderItems}>👤 {o.customer_name} • 🛒 {(o.items || []).length} {lang === 'ar' ? 'عنصر' : 'items'}</Text>
+                      <Text style={styles.orderMeta}>{lang === 'ar' ? 'انقر لإدارة الطلب' : 'Tap to manage in vendor dashboard'}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+                {vendorOrders.length > 3 && (
+                  <TouchableOpacity onPress={() => router.push('/vendor-dashboard' as any)} style={styles.linkRow}>
+                    <Ionicons name="open" size={20} color={colors.primary} />
+                    <Text style={[styles.linkTxt, { color: colors.primary }]}>{lang === 'ar' ? `عرض جميع الطلبات (${vendorOrders.length})` : `View all orders (${vendorOrders.length})`}</Text>
+                    <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={18} color={colors.primary} />
+                  </TouchableOpacity>
+                )}
+              </>
+            )}
+          </>
+        )}
+
+        {/* === Customer-side orders (personal purchases) === */}
+        <Text style={styles.section}>🛍️ {lang === 'ar' ? 'مشترياتي' : 'My Purchases'} ({orders.length})</Text>
+        {orders.length === 0 && (
+          <View style={styles.emptyCard}>
+            <Ionicons name="bag-outline" size={28} color={colors.textMuted} />
+            <Text style={styles.emptyTxt}>{lang === 'ar' ? 'لا توجد مشتريات بعد' : 'No purchases yet'}</Text>
+          </View>
+        )}
         {orders.map((o: any) => (
           <TouchableOpacity key={o.id} testID={`order-${o.id}`} style={styles.orderCard} onPress={() => router.push(`/track/${o.id}`)}>
             <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', justifyContent: 'space-between' }}>
@@ -186,7 +236,7 @@ export default function Profile() {
               <Text style={[styles.orderStatus, { color: colors.primary }]}>{o.status}</Text>
             </View>
             <Text style={styles.orderItems}>{o.items.length} items • ${o.total}</Text>
-            <Text style={styles.orderMeta}>{o.payment_method.toUpperCase()} • Tap to track</Text>
+            <Text style={styles.orderMeta}>{o.payment_method.toUpperCase()} • {lang === 'ar' ? 'انقر للتتبع' : 'Tap to track'}</Text>
           </TouchableOpacity>
         ))}
 
@@ -239,4 +289,6 @@ const styles = StyleSheet.create({
   orderMeta: { color: colors.textDim, fontSize: 11, marginTop: 2 },
   logoutBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: space.xl, padding: 14, backgroundColor: colors.card, borderRadius: radius.full },
   logoutTxt: { color: colors.danger, fontWeight: '700' },
+  emptyCard: { backgroundColor: colors.card, padding: 18, borderRadius: radius.md, alignItems: 'center', borderWidth: 1, borderColor: colors.border, borderStyle: 'dashed', marginBottom: 8 },
+  emptyTxt: { color: colors.textDim, fontSize: 12, fontWeight: '700', marginTop: 6 },
 });

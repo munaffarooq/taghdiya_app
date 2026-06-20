@@ -2423,12 +2423,13 @@ async def vendor_action_on_order(oid: str, data: OrderVendorAction, user = Depen
 class AdminDispatchBody(BaseModel):
     delivery_partner_id: str
     estimated_minutes: Optional[int] = None
+    scheduled_at: Optional[str] = None  # ISO datetime "2026-06-25T14:30:00Z"
     notes: Optional[str] = None
 
 @api.post("/admin/orders/{oid}/dispatch")
 async def admin_dispatch_order(oid: str, data: AdminDispatchBody, user = Depends(admin_only)):
-    """Admin assigns a shipping company AFTER the vendor confirms the order is in stock.
-    Phase transitions from 'preparing' to 'in_transit'.
+    """Admin proposes a shipping partner + date/time. Partner must accept or reject (with reason).
+    Phase: preparing → preparing (with pending_dispatch_offer) → in_transit (after partner accepts).
     """
     order = await db.orders.find_one({"id": oid}, {"_id": 0})
     if not order: raise HTTPException(404, "Order not found")
@@ -2439,41 +2440,181 @@ async def admin_dispatch_order(oid: str, data: AdminDispatchBody, user = Depends
     if not partner:
         raise HTTPException(400, "Selected delivery partner is not active or not found")
     now = datetime.now(timezone.utc).isoformat()
-    update = {
-        "status": "in_transit",
-        "delivery_partner_id": partner["id"],
-        "delivery_partner_name": partner.get("company_name"),
-        "estimated_delivery_minutes": data.estimated_minutes or partner.get("avg_delivery_time_minutes", 30),
-        "platform_commission_percent": partner.get("commission_percent", 15),
-        "dispatched_at": now,
-        "dispatched_by": user["id"],
-        "dispatch_notes": data.notes,
-        "updated_at": now,
+    # Create a dispatch offer that the partner must accept or reject
+    offer = {
+        "id": str(uuid.uuid4()),
+        "order_id": oid,
+        "partner_id": partner["id"],
+        "partner_name": partner.get("company_name"),
+        "status": "pending",
+        "scheduled_at": data.scheduled_at,
+        "estimated_minutes": data.estimated_minutes or partner.get("avg_delivery_time_minutes", 30),
+        "notes": data.notes,
+        "sent_at": now,
+        "sent_by": user["id"],
     }
-    await db.orders.update_one({"id": oid}, {"$set": update})
-    # Notify customer + vendor + shipping partner owner (if any)
-    customer_id = order.get("customer_id") or order.get("user_id")
-    await db.notifications.insert_one({
-        "id": str(uuid.uuid4()), "user_id": customer_id,
-        "type": "order", "title": "🚚 Out for delivery",
-        "body": f"{partner.get('company_name')} is delivering your order — ETA {update['estimated_delivery_minutes']} min.",
-        "data": {"order_id": oid}, "read": False, "created_at": now,
-    })
-    # Vendor notification
+    await db.dispatch_offers.insert_one(offer)
+    offer.pop("_id", None)
+    await db.orders.update_one({"id": oid}, {"$set": {
+        "pending_dispatch_offer_id": offer["id"],
+        "dispatch_partner_pending": partner["id"],
+        "dispatch_partner_name_pending": partner.get("company_name"),
+        "dispatch_scheduled_at": data.scheduled_at,
+        "updated_at": now,
+    }})
+    # Notify partner-owner (if any user is linked to this partner via email or partner_user_id)
     try:
-        if order.get("vendor_id"):
-            v = await db.vendors.find_one({"id": order["vendor_id"]}, {"_id": 0})
-            if v and v.get("owner_id"):
-                await db.notifications.insert_one({
-                    "id": str(uuid.uuid4()), "user_id": v["owner_id"],
-                    "type": "order", "title": "Order dispatched",
-                    "body": f"Order #{oid[:8]} dispatched via {partner.get('company_name')}.",
-                    "data": {"order_id": oid}, "read": False, "created_at": now,
-                })
-    except Exception:
-        pass
-    logger.info(f"ADMIN DISPATCH order={oid} partner={partner['id']} ({partner.get('company_name')})")
-    return {"success": True, **update, "phase": "in_transit"}
+        p_user = await db.users.find_one({"role": "delivery", "email": partner.get("email")}, {"_id": 0})
+        if p_user:
+            await db.notifications.insert_one({
+                "id": str(uuid.uuid4()), "user_id": p_user["id"],
+                "type": "dispatch_offer",
+                "title": "🚚 New delivery offer",
+                "body": f"Order #{oid[:8]} • {data.scheduled_at or 'ASAP'} • Please accept or reject.",
+                "data": {"order_id": oid, "offer_id": offer["id"]},
+                "read": False, "created_at": now,
+            })
+    except Exception as _e:
+        logger.warning(f"Partner notify failed: {_e}")
+    logger.info(f"ADMIN DISPATCH OFFER created order={oid} partner={partner['id']} scheduled={data.scheduled_at}")
+    return {"success": True, "offer": offer, "phase": "preparing", "status": "awaiting_partner"}
+
+class PartnerDecision(BaseModel):
+    action: Literal["accept", "reject"]
+    reason: Optional[str] = None
+
+@api.get("/delivery/offers")
+async def list_my_offers(user = Depends(get_current_user)):
+    """Delivery partner sees their pending offers."""
+    if user["role"] not in ["delivery", "admin"]:
+        raise HTTPException(403, "Delivery only")
+    # Find partner record(s) linked to this user
+    partners = await db.delivery_partners.find({"email": user.get("email")}, {"id": 1}).to_list(10)
+    pids = [p["id"] for p in partners]
+    if not pids and user["role"] != "admin":
+        return []
+    q: dict = {"status": "pending"}
+    if pids: q["partner_id"] = {"$in": pids}
+    offers = await db.dispatch_offers.find(q, {"_id": 0}).sort("sent_at", -1).to_list(50)
+    return offers
+
+@api.post("/delivery/offers/{offer_id}/decide")
+async def partner_decide_offer(offer_id: str, data: PartnerDecision, user = Depends(get_current_user)):
+    """Partner accepts or rejects a dispatch offer (with reason if reject)."""
+    if user["role"] not in ["delivery", "admin"]:
+        raise HTTPException(403, "Delivery only")
+    offer = await db.dispatch_offers.find_one({"id": offer_id}, {"_id": 0})
+    if not offer:
+        raise HTTPException(404, "Offer not found")
+    if offer["status"] != "pending":
+        raise HTTPException(400, f"Already processed: {offer['status']}")
+    now = datetime.now(timezone.utc).isoformat()
+    oid = offer["order_id"]
+    if data.action == "accept":
+        partner = await db.delivery_partners.find_one({"id": offer["partner_id"]}, {"_id": 0, "api_key": 0})
+        await db.dispatch_offers.update_one({"id": offer_id}, {"$set": {
+            "status": "accepted", "decided_at": now, "decided_by": user["id"],
+        }})
+        await db.orders.update_one({"id": oid}, {"$set": {
+            "status": "in_transit",
+            "delivery_partner_id": offer["partner_id"],
+            "delivery_partner_name": offer.get("partner_name"),
+            "estimated_delivery_minutes": offer.get("estimated_minutes"),
+            "platform_commission_percent": (partner or {}).get("commission_percent", 15),
+            "scheduled_delivery_at": offer.get("scheduled_at"),
+            "dispatched_at": now,
+            "pending_dispatch_offer_id": None,
+            "updated_at": now,
+        }})
+        # Notify admins + customer + vendor
+        order = await db.orders.find_one({"id": oid}, {"_id": 0})
+        if order:
+            await db.notifications.insert_one({
+                "id": str(uuid.uuid4()), "user_id": order.get("customer_id") or order.get("user_id"),
+                "type": "order", "title": "🚚 Out for delivery",
+                "body": f"{offer.get('partner_name')} accepted — ETA {offer.get('estimated_minutes')}m. Scheduled: {offer.get('scheduled_at') or 'ASAP'}",
+                "data": {"order_id": oid}, "read": False, "created_at": now,
+            })
+        admins = await db.users.find({"role": "admin"}).to_list(50)
+        for adm in admins:
+            await db.notifications.insert_one({
+                "id": str(uuid.uuid4()), "user_id": adm["id"],
+                "type": "partner_accepted",
+                "title": "✓ Partner accepted",
+                "body": f"{offer.get('partner_name')} accepted order #{oid[:8]}",
+                "data": {"order_id": oid, "offer_id": offer_id},
+                "read": False, "created_at": now,
+            })
+        return {"success": True, "status": "accepted", "phase": "in_transit"}
+    else:
+        # Reject — admin must pick another partner
+        if not data.reason:
+            raise HTTPException(400, "Rejection reason is required")
+        await db.dispatch_offers.update_one({"id": offer_id}, {"$set": {
+            "status": "rejected", "decided_at": now, "decided_by": user["id"],
+            "reject_reason": data.reason,
+        }})
+        await db.orders.update_one({"id": oid}, {"$set": {
+            "pending_dispatch_offer_id": None,
+            "dispatch_partner_pending": None,
+            "dispatch_partner_name_pending": None,
+            "last_dispatch_rejection": {
+                "partner_id": offer["partner_id"],
+                "partner_name": offer.get("partner_name"),
+                "reason": data.reason,
+                "rejected_at": now,
+            },
+            "updated_at": now,
+        }})
+        # Notify admins to pick another partner
+        admins = await db.users.find({"role": "admin"}).to_list(50)
+        for adm in admins:
+            await db.notifications.insert_one({
+                "id": str(uuid.uuid4()), "user_id": adm["id"],
+                "type": "partner_rejected_offer",
+                "title": "⚠️ Partner rejected delivery offer",
+                "body": f"{offer.get('partner_name')} rejected #{oid[:8]}. Reason: {data.reason}. Please reassign.",
+                "data": {"order_id": oid, "offer_id": offer_id, "reason": data.reason},
+                "read": False, "created_at": now,
+            })
+        return {"success": True, "status": "rejected", "reason": data.reason}
+
+# ============ VENDOR FOLLOWERS + RATINGS (#1 social) ============
+@api.post("/vendors/{vid}/follow")
+async def toggle_follow_vendor(vid: str, user = Depends(get_current_user)):
+    v = await db.vendors.find_one({"id": vid}, {"_id": 0})
+    if not v: raise HTTPException(404, "Vendor not found")
+    existing = await db.favorites.find_one({"user_id": user["id"], "target_type": "vendor", "target_id": vid})
+    if existing:
+        await db.favorites.delete_one({"_id": existing["_id"]})
+        following = False
+    else:
+        await db.favorites.insert_one({
+            "id": str(uuid.uuid4()), "user_id": user["id"],
+            "target_type": "vendor", "target_id": vid,
+            "created_at": datetime.now(timezone.utc).isoformat()
+        })
+        following = True
+        try: await _bump_goal_progress("vendor", vid, "followers", 1)
+        except Exception: pass
+    count = await db.favorites.count_documents({"target_type": "vendor", "target_id": vid})
+    return {"following": following, "follower_count": count}
+
+@api.get("/vendors/{vid}/stats")
+async def get_vendor_stats(vid: str):
+    """Public stats: follower count, rating, total products, view count."""
+    v = await db.vendors.find_one({"id": vid}, {"_id": 0})
+    if not v: raise HTTPException(404, "Vendor not found")
+    follower_count = await db.favorites.count_documents({"target_type": "vendor", "target_id": vid})
+    product_count = await db.products.count_documents({"vendor_id": vid, "approval_status": "approved"})
+    return {
+        "follower_count": follower_count,
+        "rating": float(v.get("rating") or 0),
+        "review_count": int(v.get("review_count") or 0),
+        "product_count": product_count,
+        "views_count": int(v.get("views_count") or 0),
+    }
+
 
 # (legacy auto-route fallback kept below if needed by other agents)
 async def _legacy_unused():

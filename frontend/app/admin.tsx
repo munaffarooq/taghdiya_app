@@ -682,8 +682,18 @@ export default function Admin() {
                                 { text: lang === 'ar' ? 'إلغاء' : 'Cancel', style: 'cancel' },
                                 { text: lang === 'ar' ? `تعيين ${chosen.company_name}` : `Assign ${chosen.company_name}`, onPress: async () => {
                                   try {
-                                    await api(`/admin/orders/${o.id}/dispatch`, { method: 'POST', body: { delivery_partner_id: chosen.id } });
-                                    Alert.alert('✓', lang === 'ar' ? 'تم التعيين' : 'Dispatched');
+                                    // Prompt for scheduled date/time (24h from now by default)
+                                    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
+                                    const defaultISO = tomorrow.toISOString().slice(0, 16);
+                                    let scheduled: string | undefined = undefined;
+                                    if (typeof window !== 'undefined' && window.prompt) {
+                                      const r = window.prompt(lang === 'ar' ? 'موعد التوصيل (YYYY-MM-DDTHH:mm)' : 'Scheduled at (YYYY-MM-DDTHH:mm)', defaultISO);
+                                      if (r) scheduled = r + ':00Z';
+                                    } else {
+                                      scheduled = defaultISO + ':00Z';
+                                    }
+                                    await api(`/admin/orders/${o.id}/dispatch`, { method: 'POST', body: { delivery_partner_id: chosen.id, scheduled_at: scheduled } });
+                                    Alert.alert('✓', lang === 'ar' ? 'تم إرسال عرض الشحن — في انتظار قبول الشركة' : 'Offer sent — awaiting partner acceptance');
                                     reload();
                                   } catch (e: any) { Alert.alert('Error', e.message); }
                                 }},
