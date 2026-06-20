@@ -2681,6 +2681,15 @@ class AdminReturnDecision(BaseModel):
     reason: Optional[str] = None
     refund_method: Literal["wallet", "stripe", "original"] = "wallet"  # how to refund customer
 
+@api.get("/admin/returns")
+async def admin_list_returns(status: Optional[str] = None, user = Depends(admin_only)):
+    """List all orders with a return request. Optional ?status=pending_admin_review|approved|rejected|pickup_scheduled|in_transit_to_vendor|completed"""
+    q: dict = {"return_requested": True}
+    if status:
+        q["return_status"] = status
+    orders = await db.orders.find(q, {"_id": 0}).sort("return_requested_at", -1).to_list(500)
+    return orders
+
 @api.post("/admin/returns/{oid}/decide")
 async def admin_decide_return(oid: str, data: AdminReturnDecision, user = Depends(admin_only)):
     """Admin approves/rejects a return request. On approve, assigns a partner for pickup."""

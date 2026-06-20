@@ -20,7 +20,15 @@ export default function ProductDetail() {
   const [wholesale, setWholesale] = useState(false);
   const [qty, setQty] = useState(1);
 
-  useEffect(() => { api(`/products/${id}`).then(setData).catch(() => {}); }, [id]);
+  useEffect(() => {
+    api(`/products/${id}`).then(setData).catch(() => {});
+    // Fire-and-forget view tracker (deduped server-side per 1h+IP)
+    fetch(`${process.env.EXPO_PUBLIC_BACKEND_URL}/api/track/view`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'product', id }),
+    }).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
   if (!data) return <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}><ActivityIndicator color={colors.primary} style={{ marginTop: 60 }} /></SafeAreaView>;
   const p = data.product;
   const price = wholesale && p.wholesale_price > 0 ? p.wholesale_price : p.retail_price;

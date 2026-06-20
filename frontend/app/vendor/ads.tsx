@@ -114,11 +114,35 @@ export default function VendorAds() {
                   <Text style={styles.placement}>{ad.placement}</Text>
                 </View>
                 <Text style={styles.adTitle}>{lang === 'ar' && ad.title_ar ? ad.title_ar : ad.title}</Text>
+                {ad.kind === 'goal_campaign' && ad.goal && (
+                  <View style={{ backgroundColor: colors.primary + '15', padding: 8, borderRadius: 8, marginTop: 6, borderWidth: 1, borderColor: colors.primary + '55' }}>
+                    <View style={[{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 }]}>
+                      <Text style={{ color: colors.primary, fontSize: 11, fontWeight: '800' }}>
+                        🎯 {ad.goal.toUpperCase()} {(ad.achieved_count || 0)}/{ad.target_count}
+                      </Text>
+                      <Text style={{ color: colors.primary, fontSize: 11, fontWeight: '900' }}>{ad.progress_percent || 0}%</Text>
+                    </View>
+                    <View style={{ height: 6, backgroundColor: colors.cardHi, borderRadius: 3, overflow: 'hidden' }}>
+                      <View style={{ width: `${Math.min(100, ad.progress_percent || 0)}%`, height: '100%', backgroundColor: colors.primary }} />
+                    </View>
+                  </View>
+                )}
                 <View style={[styles.stats, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-                  <View style={styles.stat}><Text style={styles.statN}>{ad.impressions}</Text><Text style={styles.statL}>{t('impressions')}</Text></View>
-                  <View style={styles.stat}><Text style={styles.statN}>{ad.clicks}</Text><Text style={styles.statL}>{t('clicks')}</Text></View>
+                  <View style={styles.stat}><Text style={styles.statN}>{ad.impressions || 0}</Text><Text style={styles.statL}>{t('impressions')}</Text></View>
+                  <View style={styles.stat}><Text style={styles.statN}>{ad.clicks || 0}</Text><Text style={styles.statL}>{t('clicks')}</Text></View>
                   <View style={styles.stat}><Text style={styles.statN}>${ad.budget}</Text><Text style={styles.statL}>{t('adBudget')}</Text></View>
                 </View>
+                {(ad.status === 'completed' || ad.status === 'expired') && ad.kind === 'goal_campaign' && (
+                  <TouchableOpacity onPress={async () => {
+                    try {
+                      await fetch(`${API}/api/ads/${ad.id}/renew`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }});
+                      Alert.alert('✓', lang === 'ar' ? 'تم التجديد لـ 30 يوماً' : 'Renewed for 30 days');
+                      load();
+                    } catch { Alert.alert('Error', 'Failed'); }
+                  }} style={[styles.pauseBtn, { backgroundColor: colors.primary }]}>
+                    <Text style={[styles.pauseBtnTxt, { color: colors.primaryText }]}>🔄 {lang === 'ar' ? 'تجديد لشهر آخر' : 'Renew for Another Month'}</Text>
+                  </TouchableOpacity>
+                )}
                 {ad.status === 'active' && (
                   <TouchableOpacity onPress={() => pause(ad.id)} style={styles.pauseBtn}>
                     <Text style={styles.pauseBtnTxt}>{t('pauseAd')}</Text>

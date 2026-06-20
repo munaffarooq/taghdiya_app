@@ -9,7 +9,7 @@ import { useAuthGuard } from '../src/useAuthGuard';
 import { colors, radius, space } from '../src/theme';
 import AppHeader from '../components/AppHeader';
 
-type Tab = 'overview' | 'users' | 'vendors' | 'pending-vendors' | 'products' | 'pending-products' | 'orders' | 'tracking' | 'reviews' | 'ads' | 'partners' | 'plans' | 'subscriptions' | 'commission' | 'contact' | 'banking' | 'coupons';
+type Tab = 'overview' | 'users' | 'vendors' | 'pending-vendors' | 'products' | 'pending-products' | 'orders' | 'tracking' | 'returns' | 'withdrawals' | 'reviews' | 'ads' | 'partners' | 'plans' | 'subscriptions' | 'commission' | 'contact' | 'banking' | 'coupons';
 
 export default function Admin() {
   const router = useRouter();
@@ -51,6 +51,8 @@ export default function Admin() {
       else if (tab === 'pending-products') path = '/admin/products/pending';
       else if (tab === 'orders') path = '/admin/orders';
       else if (tab === 'tracking') path = '/admin/orders/tracking';
+      else if (tab === 'returns') path = '/admin/returns';
+      else if (tab === 'withdrawals') path = '/admin/withdrawals';
       else if (tab === 'reviews') path = '/reviews';
       else if (tab === 'plans') path = '/vendor-plans';
       else if (tab === 'partners') path = '/delivery/partners';
@@ -292,6 +294,8 @@ export default function Admin() {
     { k: 'products', l: lang === 'ar' ? 'منتجات' : 'Products', i: 'cube' },
     { k: 'orders', l: lang === 'ar' ? 'طلبات' : 'Orders', i: 'receipt' },
     { k: 'tracking', l: lang === 'ar' ? '🗺️ تتبع الطلبات' : '🗺️ Order Tracking', i: 'map' },
+    { k: 'returns', l: lang === 'ar' ? '↩️ المرتجعات' : '↩️ Returns', i: 'return-up-back' },
+    { k: 'withdrawals', l: lang === 'ar' ? '💸 طلبات السحب' : '💸 Withdrawals', i: 'cash' },
     { k: 'reviews', l: lang === 'ar' ? 'تقييمات' : 'Reviews', i: 'star' },
     { k: 'ads', l: lang === 'ar' ? 'إعلانات' : 'Ads', i: 'megaphone' },
     { k: 'coupons', l: lang === 'ar' ? '🎟️ كوبونات' : '🎟️ Coupons', i: 'pricetag' },
@@ -673,6 +677,96 @@ export default function Admin() {
           </>
         )}
 
+        {/* ============ RETURNS ============ */}
+        {tab === 'returns' && (
+          <>
+            {data.map((o: any) => {
+              const RST: any = { pending_admin_review: '#FFB347', pickup_scheduled: '#7BBED8', in_transit_to_vendor: '#E8B86C', completed: colors.primary, rejected: '#D87B7B' };
+              const rs = o.return_status || 'pending_admin_review';
+              return (
+                <ItemCard key={o.id}>
+                  <View style={[styles.rowTop, { flexDirection: 'row' }]}>
+                    <MaterialCommunityIcons name="package-variant-closed-remove" size={28} color={RST[rs] || colors.textDim} />
+                    <View style={{ flex: 1, marginHorizontal: 8 }}>
+                      <Text style={styles.itemTitle}>#{o.id.slice(0, 8)} — ${o.total}</Text>
+                      <Text style={styles.itemMeta}>{o.customer_name || '—'} • 📍 {o.city || '—'}</Text>
+                      <Text style={styles.itemMeta}>{lang === 'ar' ? 'السبب:' : 'Reason:'} {o.return_reason || '—'}</Text>
+                      {o.return_partner_name ? <Text style={styles.itemMeta}>🚚 {o.return_partner_name}</Text> : null}
+                      <View style={[styles.statusPill, { backgroundColor: (RST[rs] || '#777') + '33', alignSelf: 'flex-start', marginTop: 4 }]}>
+                        <Text style={[styles.statusPillTxt, { color: RST[rs] || '#777' }]}>{rs}</Text>
+                      </View>
+                      {rs === 'pending_admin_review' && (
+                        <View style={{ flexDirection: 'row', gap: 6, marginTop: 8 }}>
+                          <TouchableOpacity style={[styles.smallBtn, { backgroundColor: colors.primary }]} onPress={async () => {
+                            try { await api(`/admin/returns/${o.id}/decide`, { method: 'POST', body: { action: 'approve', refund_method: 'wallet' } }); reload(); Alert.alert('✓', lang === 'ar' ? 'تمت الموافقة وتعيين شركة شحن' : 'Approved + partner assigned'); } catch (e: any) { Alert.alert('Error', e.message); }
+                          }}>
+                            <Ionicons name="checkmark-circle" size={14} color={colors.primaryText} />
+                            <Text style={[styles.smallBtnTxt, { color: colors.primaryText }]}>{lang === 'ar' ? 'موافقة' : 'Approve'}</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity style={[styles.smallBtn, { backgroundColor: '#D87B7B' }]} onPress={async () => {
+                            try { await api(`/admin/returns/${o.id}/decide`, { method: 'POST', body: { action: 'reject', reason: 'Out of policy', refund_method: 'wallet' } }); reload(); Alert.alert('✓', lang === 'ar' ? 'تم الرفض' : 'Rejected'); } catch (e: any) { Alert.alert('Error', e.message); }
+                          }}>
+                            <Ionicons name="close-circle" size={14} color="#fff" />
+                            <Text style={[styles.smallBtnTxt, { color: '#fff' }]}>{lang === 'ar' ? 'رفض' : 'Reject'}</Text>
+                          </TouchableOpacity>
+                        </View>
+                      )}
+                      <Text style={[styles.itemMeta, { fontSize: 10, marginTop: 6 }]}>{o.return_requested_at ? new Date(o.return_requested_at).toLocaleString() : ''}</Text>
+                    </View>
+                  </View>
+                </ItemCard>
+              );
+            })}
+            {data.length === 0 && !loading && (
+              <Text style={[styles.itemMeta, { textAlign: 'center', marginTop: 24 }]}>{lang === 'ar' ? 'لا توجد طلبات استرجاع' : 'No return requests'}</Text>
+            )}
+          </>
+        )}
+
+        {/* ============ WITHDRAWALS ============ */}
+        {tab === 'withdrawals' && (
+          <>
+            {data.map((w: any) => {
+              const WST: any = { pending: '#FFB347', approved: colors.primary, rejected: '#D87B7B' };
+              return (
+                <ItemCard key={w.id}>
+                  <View style={[styles.rowTop, { flexDirection: 'row' }]}>
+                    <Ionicons name="cash-outline" size={28} color={WST[w.status] || colors.textDim} />
+                    <View style={{ flex: 1, marginHorizontal: 8 }}>
+                      <Text style={styles.itemTitle}>${(w.amount || 0).toFixed(2)} • {w.method}</Text>
+                      <Text style={styles.itemMeta}>{lang === 'ar' ? 'المستفيد:' : 'Holder:'} {w.bank_account_holder || '—'}</Text>
+                      <Text style={styles.itemMeta}>IBAN: {w.bank_iban || w.bank_account_number || '—'}</Text>
+                      {w.bank_name ? <Text style={styles.itemMeta}>{lang === 'ar' ? 'البنك:' : 'Bank:'} {w.bank_name}</Text> : null}
+                      <View style={[styles.statusPill, { backgroundColor: (WST[w.status] || '#777') + '33', alignSelf: 'flex-start', marginTop: 4 }]}>
+                        <Text style={[styles.statusPillTxt, { color: WST[w.status] || '#777' }]}>{w.status}</Text>
+                      </View>
+                      {w.status === 'pending' && (
+                        <View style={{ flexDirection: 'row', gap: 6, marginTop: 8 }}>
+                          <TouchableOpacity style={[styles.smallBtn, { backgroundColor: colors.primary }]} onPress={async () => {
+                            try { await api(`/admin/withdrawals/${w.id}/process`, { method: 'POST', body: { action: 'approve' } }); reload(); Alert.alert('✓', lang === 'ar' ? 'تمت الموافقة' : 'Approved'); } catch (e: any) { Alert.alert('Error', e.message); }
+                          }}>
+                            <Ionicons name="checkmark-circle" size={14} color={colors.primaryText} />
+                            <Text style={[styles.smallBtnTxt, { color: colors.primaryText }]}>{lang === 'ar' ? 'موافقة + خصم' : 'Approve + Debit'}</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity style={[styles.smallBtn, { backgroundColor: '#D87B7B' }]} onPress={async () => {
+                            try { await api(`/admin/withdrawals/${w.id}/process`, { method: 'POST', body: { action: 'reject', reason: 'Bank details invalid' } }); reload(); Alert.alert('✓', lang === 'ar' ? 'تم الرفض' : 'Rejected'); } catch (e: any) { Alert.alert('Error', e.message); }
+                          }}>
+                            <Ionicons name="close-circle" size={14} color="#fff" />
+                            <Text style={[styles.smallBtnTxt, { color: '#fff' }]}>{lang === 'ar' ? 'رفض' : 'Reject'}</Text>
+                          </TouchableOpacity>
+                        </View>
+                      )}
+                      <Text style={[styles.itemMeta, { fontSize: 10, marginTop: 6 }]}>{w.created_at ? new Date(w.created_at).toLocaleString() : ''}</Text>
+                    </View>
+                  </View>
+                </ItemCard>
+              );
+            })}
+            {data.length === 0 && !loading && (
+              <Text style={[styles.itemMeta, { textAlign: 'center', marginTop: 24 }]}>{lang === 'ar' ? 'لا توجد طلبات سحب' : 'No withdrawal requests'}</Text>
+            )}
+          </>
+        )}
         {/* ============ REVIEWS ============ */}
         {tab === 'reviews' && data.map((r: any) => (
           <ItemCard key={r.id}>

@@ -16,7 +16,15 @@ export default function VendorDetail() {
   const { api } = useAuth();
   const [data, setData] = useState<any>(null);
 
-  useEffect(() => { api(`/vendors/${id}`).then(setData).catch(() => {}); }, [id]);
+  useEffect(() => {
+    api(`/vendors/${id}`).then(setData).catch(() => {});
+    // Fire-and-forget vendor view tracker
+    fetch(`${process.env.EXPO_PUBLIC_BACKEND_URL}/api/track/view`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'vendor', id }),
+    }).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
 
   if (!data) return <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}><ActivityIndicator color={colors.primary} style={{ marginTop: 60 }} /></SafeAreaView>;
   const v = data.vendor;
