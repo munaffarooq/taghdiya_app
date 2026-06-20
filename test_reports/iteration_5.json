@@ -1,0 +1,57 @@
+{
+  "summary": "Phase-3 backend regression: 37/37 pytest PASS (100%) against the public preview URL. Full coverage of the 16 new behaviors requested: (1) GET /wallet/me — idempotent create, transactions list, NO `_id` leak in wallet OR txn rows (vendor + customer roles, 401 unauth). (2) POST /wallet/me/withdraw — 400 on zero/negative/insufficient amount, 400 on bank method missing holder or IBAN/acct, success creates pending record AND notifies every admin (`type=withdrawal_request`). (3) GET /admin/withdrawals — admin-only (403 customer), array response, status filter honored, no `_id` leak. (4) POST /admin/withdrawals/{wid}/process — APPROVE debits wallet by exact amount, persists processed_at/processed_by AND writes a wallet_transactions row (type=withdrawal, direction=debit); re-process returns 400. REJECT writes reject_reason, leaves balance untouched, both paths notify the user. (5) Auto-credit on /orders/{oid}/confirm-receipt — vendor wallet credited exactly (total − delivery_fee) × (1 − commission/100), an order_payout/credit txn row is created, order.vendor_payout_amount is persisted. (6) POST /admin/returns/{oid}/decide — 403 non-admin, 400 when no return_requested, REJECT sets return_status='rejected' + notifies customer (type=return_rejected), APPROVE requires active partner, sets return_status='pickup_scheduled', notifies customer (type=return_approved); re-decide returns 400. (7) POST /returns/{oid}/picked-up — 403 customer, 400 wrong state, success flips to in_transit_to_vendor. (8) POST /returns/{oid}/received-by-vendor — credits CUSTOMER wallet with full order total, sets order status='refunded', writes refund_amount, attempts vendor clawback (best-effort), notifies customer (type=refund_issued). (9) POST /track/view — first call counted=true, denormalized products.views_count incremented by exactly 1, GET /track/views returns {total,today,week,month}, invalid entity 400, malformed body 422. (10) Goal-driven ads — /ads/goals/pricing returns all 4 goals (views/likes/ratings/followers) with duration_days=30; POST /ads/goal-campaign auto-computes budget=unit_price×target_count, sets kind='goal_campaign', status='active', achieved_count=0; invalid goal 422; customer 403; /ads/{aid}/renew resets status='active', achieved_count=0, sets new expires_at. (11) Auto-bump _bump_goal_progress: view on entity bumps 'views' goal and flips to 'completed' when achieved_count≥target_count (progress_percent=100); favorite on vendor bumps BOTH 'likes' and 'followers'; review on product bumps 'ratings'. ObjectId-leak guard confirmed clean across wallet, txn, withdrawal-request, and goal-campaign responses.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {
+        "endpoint": "POST /api/track/view",
+        "issue": "IP-hash dedupe at server.py:2849 uses request.client.host directly, which behind the Kubernetes ingress rotates between proxy IPs (observed 10.169.1.66 and 10.169.5.68 in the same flow). The 60-minute dedupe therefore mis-fires for real users on the preview/production URL — two back-to-back POSTs from the same browser are routed via different upstream proxies and BOTH count. Fix: honour `X-Forwarded-For` (first IP) before falling back to request.client.host, OR include `User-Agent` / a session cookie in the hash."
+      },
+      {
+        "endpoint": "POST /api/admin/delivery/partners",
+        "issue": "The `email` field is now Pydantic EmailStr-validated and rejects domains in the IANA special-use list (e.g. .local, .test). Not a Phase-3 issue per se, but production fixtures and admin UIs that previously used `qa@test.local`-style addresses will 422. Worth documenting / softening to a plain `str`."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_phase3_wallet_returns_views_goals.py",
+    "/app/backend/tests/conftest.py",
+    "/app/test_reports/pytest/iteration_5_results.xml"
+  ],
+  "action_items": [
+    "(low priority) Fix the IP-dedupe in POST /track/view to honour X-Forwarded-For so the 1-hour dedupe window actually works behind the kube ingress. Today the same browser counts multiple times because the upstream IP rotates between proxies.",
+    "(optional) Loosen the `email` validator on POST /admin/delivery/partners to accept reserved-domain test emails, or document this clearly so tooling uses example.com.",
+    "(optional cleanup, carried over from iteration_3) remove the duplicate DELETE /delivery/partners/{pid} stub at server.py:2386-2389."
+  ],
+  "critical_code_review_comments": [
+    "server.py:2487-2489 (_get_or_create_wallet) — the `new_w.pop('_id', None)` after insert_one is in place; verified no `_id` leak across 4 different wallet-returning routes.",
+    "server.py:2491-2508 (_credit_wallet) — atomicity is two-step (update wallets, then insert txn). If the txn-insert ever fails, balance still moved. Consider wrapping in a Mongo transaction for production-grade audit. (Not a Phase-3 blocker.)",
+    "server.py:2548-2586 (request_withdrawal) — correctly 400s on amount<=0 BEFORE checking balance, and on bank method without holder+IBAN. Pending record persists and ALL admins get a notification — verified.",
+    "server.py:2598-2624 (admin_process_withdrawal) — 400 on re-process is exact (status!='pending'). Approve calls _debit_wallet which itself 400s on insufficient balance — good idempotency-by-precondition.",
+    "server.py:2410-2452 (auto-credit on confirm-receipt) — wrapped in try/except so a wallet-credit failure does NOT block confirmation. Computes vendor_share = (total − delivery_fee) × (1 − commission/100) — verified to the cent.",
+    "server.py:2684-2744 (admin_decide_return) — correctly 400s when return_status is anything other than null or pending_admin_review (blocks re-decide). When data.delivery_partner_id is omitted, falls back to select_best_partner — works.",
+    "server.py:2763-2836 (return_received_by_vendor) — clawback is best-effort and silently skipped if vendor balance < payout. Customer always gets refunded first. order.status='refunded' set unconditionally at the end. ",
+    "server.py:2845-2891 (track_view) — ip_hash uses sha256(ip + entity_id)[:32]; the entity_id is good for cardinality but the IP comes from request.client.host which is wrong behind kube ingress (see backend_issues.minor).",
+    "server.py:1571-1582 (get_goals_pricing) — returns all 4 goals with min_target sensible (100/50/10/20). duration_days=30 hard-coded.",
+    "server.py:1584-1630 (create_goal_campaign) — auto-computes budget = unit_price × target_count, persists kind='goal_campaign', achieved_count=0, progress_percent=0. Pops _id after insert_one — clean.",
+    "server.py:1653-1673 (_bump_goal_progress) — best-effort try/except so a goal-update failure NEVER breaks the underlying view/favorite/review POST. Atomically computes progress_percent and flips to status='completed' when achieved_count≥target_count. Verified for views, likes, ratings, followers."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_phase3_wallet_returns_views_goals.py (new — 37 test cases, 9 test classes)"
+  ],
+  "success_rate": {
+    "backend": "100% (37/37 phase-3 suite)",
+    "frontend": "not tested this iteration (per request)"
+  },
+  "seed_data_creation": "All test artifacts (orders, withdrawals, sponsored_ads, wallets-increments, page_views, favorites, reviews) are cleaned up in try/finally blocks. Partner fixtures are deleted via DELETE /api/delivery/partners/{pid} at session teardown. One side-effect: the vendor wallet balance for vendor@tayyib.com is intentionally credited via direct Mongo writes (_credit_test_wallet helper) to make the withdraw tests deterministic — the final balance may be elevated. Cleanup query if needed: db.wallets.update_one({\"user_id\": <vendor uid>}, {\"$set\": {\"balance\": 0, \"total_earned\": 0, \"total_withdrawn\": 0}}). db.wallet_transactions.delete_many({\"description\": {\"$regex\": \"^TEST_\"}}) is also safe.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Phase-3 (wallet system, return processing, page views, goal-driven ads) is fully green. Tests live at /app/backend/tests/test_phase3_wallet_returns_views_goals.py and run with `pytest /app/backend/tests/test_phase3_wallet_returns_views_goals.py -v --junitxml=/app/test_reports/pytest/iteration_N_results.xml`. The previously reported ObjectId leak in /wallet/me is verified fixed. ONE non-blocker backend bug discovered: /api/track/view dedupe is unreliable behind the kube ingress because request.client.host varies per request (observed two distinct upstream IPs in the same browser session). The dedupe-query logic itself is correct — only the IP-collection is broken. Recommend reading X-Forwarded-For. Also note: POST /api/admin/delivery/partners now strictly validates `email` as a real domain (rejects .local/.test).",
+  "rca_of_issue": "track_view IP-dedupe failure RCA — server.py:2849 uses `request.client.host` (the immediate upstream IP) instead of the original client IP from `X-Forwarded-For`. Inside this kube cluster, ingress fans HTTP requests out across multiple proxy pods, so two consecutive POSTs from the same end-user arrive with different `request.client.host` values (verified: 10.169.1.66 vs 10.169.5.68 in /var/log/supervisor/backend.out.log during testing). The ip_hash therefore differs, the {\"ip_hash\": <hash>, \"created_at\": {\"$gt\": one_hour_ago}} lookup misses, and the second view is incorrectly counted. Reproduction: hit POST /api/track/view twice in quick succession from the SAME browser via the preview URL — both return {\"counted\": true} when only the first should. Mitigation: change line 2849 to `ip = (request.headers.get('x-forwarded-for') or request.client.host or '').split(',')[0].strip()`."
+}

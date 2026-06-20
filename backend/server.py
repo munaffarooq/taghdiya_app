@@ -427,6 +427,23 @@ class SponsoredAdCreate(BaseModel):
     daily_budget: float = 10.0
     cost_per_click: float = 0.5
     duration_days: int = 7
+    # Goal-driven ads (#1): pick ONE goal + target count
+    goal: Optional[Literal["views", "likes", "ratings", "followers"]] = None
+    target_count: Optional[int] = None  # e.g., 1000 views, 100 followers, etc.
+
+class GoalCampaignCreate(BaseModel):
+    """Simple goal-driven monthly campaign creator (#1).
+    Pick a goal (views/likes/ratings/followers) and a desired target count;
+    we auto-compute price + duration (30 days)."""
+    vendor_id: str
+    target_type: Literal["vendor", "product"] = "vendor"
+    target_id: str
+    title: str
+    title_ar: str = ""
+    image_url: str
+    goal: Literal["views", "likes", "ratings", "followers"]
+    target_count: int  # how many of the chosen metric do you want?
+    placement: AdPlacement = "home_featured"
 
 # ============ DELIVERY COMMISSION ============
 class CommissionSettings(BaseModel):
@@ -1193,6 +1210,11 @@ async def create_review(data: ReviewCreate, user = Depends(get_current_user)):
         col = db.products if data.target_type == "product" else db.vendors
         await col.update_one({"id": data.target_id},
             {"$set": {"rating": round(agg[0]["avg"], 1), "review_count": agg[0]["count"]}})
+    # Goal tracking: each review counts toward the "ratings" goal
+    try:
+        await _bump_goal_progress(data.target_type, data.target_id, "ratings", 1)
+    except Exception:
+        pass
     review.pop("_id", None)
     return review
 
@@ -1537,6 +1559,119 @@ async def pause_ad(aid: str, user = Depends(get_current_user)):
     await db.sponsored_ads.update_one({"id": aid}, {"$set": {"status": "paused"}})
     return {"success": True}
 
+# ============ GOAL-DRIVEN SPONSORED CAMPAIGNS (#1) ============
+# Pricing per unit of goal (USD)
+GOAL_UNIT_PRICE: dict = {
+    "views":     0.005,  # $5 per 1000 views
+    "likes":     0.05,   # $50 per 1000 likes
+    "ratings":   0.50,   # $0.5 per rating (high-value)
+    "followers": 0.20,   # $0.2 per follower
+}
+
+@api.get("/ads/goals/pricing")
+async def get_goals_pricing():
+    """Returns pricing table for the 4 goal types so the UI can show a cost preview."""
+    return {
+        "goals": [
+            {"id": "views",     "label": "Views",     "label_ar": "مشاهدات",   "unit_price": GOAL_UNIT_PRICE["views"],     "min_target": 100,  "icon": "eye"},
+            {"id": "likes",     "label": "Likes",     "label_ar": "إعجابات",    "unit_price": GOAL_UNIT_PRICE["likes"],     "min_target": 50,   "icon": "heart"},
+            {"id": "ratings",   "label": "Ratings",   "label_ar": "تقييمات",    "unit_price": GOAL_UNIT_PRICE["ratings"],   "min_target": 10,   "icon": "star"},
+            {"id": "followers", "label": "Followers", "label_ar": "متابعين",    "unit_price": GOAL_UNIT_PRICE["followers"], "min_target": 20,   "icon": "people"},
+        ],
+        "duration_days": 30,
+    }
+
+@api.post("/ads/goal-campaign")
+async def create_goal_campaign(data: GoalCampaignCreate, user = Depends(get_current_user)):
+    """Vendor creates a 30-day goal-driven campaign. We auto-compute the budget."""
+    if user["role"] not in ["vendor", "admin"]:
+        raise HTTPException(403, "Vendor only")
+    vendor = await db.vendors.find_one({"id": data.vendor_id}, {"_id": 0})
+    if not vendor:
+        raise HTTPException(404, "Vendor not found")
+    if vendor["owner_id"] != user["id"] and user["role"] != "admin":
+        raise HTTPException(403, "Not your vendor")
+    unit_price = GOAL_UNIT_PRICE.get(data.goal)
+    if unit_price is None:
+        raise HTTPException(400, f"Unsupported goal {data.goal}")
+    if data.target_count < 1:
+        raise HTTPException(400, "Target count must be positive")
+    budget = round(unit_price * data.target_count, 2)
+    now = datetime.now(timezone.utc)
+    expires = now + timedelta(days=30)
+    campaign = {
+        "id": str(uuid.uuid4()),
+        "vendor_id": data.vendor_id,
+        "target_type": data.target_type,
+        "target_id": data.target_id,
+        "title": data.title,
+        "title_ar": data.title_ar,
+        "image_url": data.image_url,
+        "placement": data.placement,
+        "goal": data.goal,
+        "target_count": data.target_count,
+        "achieved_count": 0,
+        "progress_percent": 0,
+        "unit_price": unit_price,
+        "budget": budget,
+        "spent": 0.0,
+        "status": "active",
+        "kind": "goal_campaign",  # distinguish from CPC ads
+        "duration_days": 30,
+        "starts_at": now.isoformat(),
+        "expires_at": expires.isoformat(),
+        "created_at": now.isoformat(),
+        "created_by": user["id"],
+        "impressions": 0,
+        "clicks": 0,
+    }
+    await db.sponsored_ads.insert_one(campaign)
+    campaign.pop("_id", None)
+    return campaign
+
+@api.post("/ads/{aid}/renew")
+async def renew_campaign(aid: str, user = Depends(get_current_user)):
+    """Renew an expired goal campaign for another 30 days at the same goal/target."""
+    ad = await db.sponsored_ads.find_one({"id": aid}, {"_id": 0})
+    if not ad: raise HTTPException(404, "Not found")
+    vendor = await db.vendors.find_one({"id": ad["vendor_id"]}, {"_id": 0})
+    if (vendor or {}).get("owner_id") != user["id"] and user["role"] != "admin":
+        raise HTTPException(403, "Not your campaign")
+    now = datetime.now(timezone.utc)
+    expires = now + timedelta(days=30)
+    await db.sponsored_ads.update_one({"id": aid}, {"$set": {
+        "status": "active",
+        "starts_at": now.isoformat(),
+        "expires_at": expires.isoformat(),
+        "achieved_count": 0,
+        "progress_percent": 0,
+        "spent": 0.0,
+        "renewed_at": now.isoformat(),
+    }})
+    return {"success": True, "expires_at": expires.isoformat()}
+
+async def _bump_goal_progress(target_type: str, target_id: str, goal: str, n: int = 1):
+    """Increment achieved_count for any active goal-campaign matching this entity+goal.
+    Marks the campaign complete once target is reached."""
+    try:
+        campaigns = await db.sponsored_ads.find({
+            "kind": "goal_campaign",
+            "target_type": target_type,
+            "target_id": target_id,
+            "goal": goal,
+            "status": "active",
+        }, {"_id": 0}).to_list(20)
+        for c in campaigns:
+            new_achieved = (c.get("achieved_count") or 0) + n
+            target = c.get("target_count") or 1
+            progress = min(100, int(round(100 * new_achieved / target)))
+            update = {"achieved_count": new_achieved, "progress_percent": progress}
+            if new_achieved >= target:
+                update.update({"status": "completed", "completed_at": datetime.now(timezone.utc).isoformat()})
+            await db.sponsored_ads.update_one({"id": c["id"]}, {"$set": update})
+    except Exception as e:
+        logger.error(f"_bump_goal_progress error: {e}")
+
 # ============ DELIVERY COMMISSION & EARNINGS ============
 @api.get("/delivery/settings")
 async def get_commission_settings():
@@ -1711,6 +1846,13 @@ async def add_favorite(data: FavoriteAdd, user = Depends(get_current_user)):
         "target_type": data.target_type, "target_id": data.target_id,
         "created_at": datetime.now(timezone.utc).isoformat()
     })
+    # Goal tracking: favoriting acts as a "like" (and for vendors, also a "follower")
+    try:
+        await _bump_goal_progress(data.target_type, data.target_id, "likes", 1)
+        if data.target_type in ("vendor", "store"):
+            await _bump_goal_progress(data.target_type, data.target_id, "followers", 1)
+    except Exception:
+        pass
     return {"favorited": True}
 
 @api.get("/favorites")
@@ -2264,19 +2406,222 @@ async def customer_confirm_receipt(oid: str, data: OrderConfirmReceipt, user = D
     if data.rating and 1 <= data.rating <= 5:
         update["customer_rating"] = data.rating
     await db.orders.update_one({"id": oid}, {"$set": update})
-    # Notify vendor that funds will be released
+
+    # ===== AUTO-CREDIT vendor wallet (subtract platform commission) =====
+    try:
+        # Calculate platform commission. The order may carry commission_percent (set on dispatch).
+        commission_pct = float(order.get("platform_commission_percent") or 15.0)
+        order_total = float(order.get("total") or 0)
+        delivery_fee = float(order.get("delivery_fee") or 0)
+        # Vendor share = (total - delivery_fee) * (1 - commission/100)
+        gross = max(0.0, order_total - delivery_fee)
+        platform_cut = round(gross * commission_pct / 100.0, 2)
+        vendor_share = round(gross - platform_cut, 2)
+        # Find the vendor (the seller of the first item, or vendor on the order)
+        vendor_id = order.get("vendor_id")
+        vendor_user_id_credit = None
+        if vendor_id:
+            v = await db.vendors.find_one({"id": vendor_id}, {"_id": 0})
+            vendor_user_id_credit = v.get("owner_id") if v else None
+        if not vendor_user_id_credit:
+            # Try first item's vendor
+            items = order.get("items") or []
+            if items:
+                pid = items[0].get("product_id")
+                if pid:
+                    p = await db.products.find_one({"id": pid}, {"_id": 0})
+                    if p:
+                        v = await db.vendors.find_one({"id": p.get("vendor_id")}, {"_id": 0})
+                        vendor_user_id_credit = v.get("owner_id") if v else None
+                        if v and not vendor_id:
+                            vendor_id = v.get("id")
+        if vendor_user_id_credit and vendor_share > 0:
+            await _credit_wallet(
+                vendor_user_id_credit, vendor_share,
+                kind="order_payout",
+                description=f"Order #{oid[:8]} — gross ${gross:.2f} − platform {commission_pct}% = ${vendor_share:.2f}",
+                order_id=oid, vendor_id=vendor_id,
+            )
+            await db.orders.update_one({"id": oid}, {"$set": {
+                "vendor_payout_amount": vendor_share,
+                "platform_cut": platform_cut,
+                "vendor_payout_at": now_iso,
+            }})
+    except Exception as e:
+        logger.error(f"Auto-credit wallet error on order {oid}: {e}")
+
+    # Notify vendor that funds were released
     vendor_user_id = order.get("vendor_user_id") or order.get("vendor_owner_id")
     if vendor_user_id:
         await db.notifications.insert_one({
             "id": str(uuid.uuid4()), "user_id": vendor_user_id,
             "type": "order_confirmed",
-            "title": "Customer confirmed receipt",
-            "body": f"Order #{oid[:8]} confirmed by customer. Funds will be released soon.",
+            "title": "💰 Funds released to your wallet",
+            "body": f"Order #{oid[:8]} confirmed. Your share has been credited to your wallet.",
             "data": {"order_id": oid},
             "read": False,
             "created_at": now_iso,
         })
     return {"success": True, "status": "confirmed", "phase": "confirmed", "return_eligible": False}
+
+# ============================================================
+# WALLET SYSTEM (Vendor wallet + auto-payout on customer confirm)
+# ============================================================
+async def _get_or_create_wallet(user_id: str, vendor_id: Optional[str] = None) -> dict:
+    """Idempotent: returns the user's wallet, creating it if not exists."""
+    w = await db.wallets.find_one({"user_id": user_id}, {"_id": 0})
+    if w:
+        return w
+    new_w = {
+        "id": str(uuid.uuid4()),
+        "user_id": user_id,
+        "vendor_id": vendor_id,
+        "balance": 0.0,
+        "currency": "USD",
+        "pending_balance": 0.0,
+        "total_earned": 0.0,
+        "total_withdrawn": 0.0,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.wallets.insert_one(new_w)
+    new_w.pop("_id", None)  # remove ObjectId injected by insert_one
+    return new_w
+
+async def _credit_wallet(user_id: str, amount: float, kind: str, description: str, order_id: Optional[str] = None, vendor_id: Optional[str] = None):
+    """Credit (add) money to a user's wallet + log the transaction."""
+    w = await _get_or_create_wallet(user_id, vendor_id)
+    new_balance = round(float(w.get("balance", 0)) + float(amount), 2)
+    total_earned = round(float(w.get("total_earned", 0)) + float(amount), 2)
+    await db.wallets.update_one({"id": w["id"]}, {"$set": {
+        "balance": new_balance, "total_earned": total_earned,
+        "updated_at": datetime.now(timezone.utc).isoformat()
+    }})
+    await db.wallet_transactions.insert_one({
+        "id": str(uuid.uuid4()), "wallet_id": w["id"], "user_id": user_id,
+        "type": kind, "amount": round(float(amount), 2), "direction": "credit",
+        "balance_after": new_balance,
+        "description": description, "order_id": order_id,
+        "status": "completed",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    return new_balance
+
+async def _debit_wallet(user_id: str, amount: float, kind: str, description: str, order_id: Optional[str] = None):
+    w = await _get_or_create_wallet(user_id)
+    bal = float(w.get("balance", 0))
+    if bal < amount:
+        raise HTTPException(400, f"Insufficient balance: ${bal:.2f}")
+    new_balance = round(bal - float(amount), 2)
+    total_withdrawn = round(float(w.get("total_withdrawn", 0)) + float(amount), 2)
+    await db.wallets.update_one({"id": w["id"]}, {"$set": {
+        "balance": new_balance, "total_withdrawn": total_withdrawn,
+        "updated_at": datetime.now(timezone.utc).isoformat()
+    }})
+    await db.wallet_transactions.insert_one({
+        "id": str(uuid.uuid4()), "wallet_id": w["id"], "user_id": user_id,
+        "type": kind, "amount": round(float(amount), 2), "direction": "debit",
+        "balance_after": new_balance,
+        "description": description, "order_id": order_id,
+        "status": "completed",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    return new_balance
+
+@api.get("/wallet/me")
+async def get_my_wallet(user = Depends(get_current_user)):
+    w = await _get_or_create_wallet(user["id"])
+    # Recent 30 transactions
+    txns = await db.wallet_transactions.find({"user_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(30)
+    return {"wallet": w, "transactions": txns}
+
+class WithdrawRequest(BaseModel):
+    amount: float
+    method: Literal["bank", "stripe", "wallet_other"] = "bank"
+    bank_name: Optional[str] = None
+    bank_account_holder: Optional[str] = None
+    bank_account_number: Optional[str] = None
+    bank_iban: Optional[str] = None
+    bank_swift: Optional[str] = None
+    notes: Optional[str] = None
+
+@api.post("/wallet/me/withdraw")
+async def request_withdrawal(data: WithdrawRequest, user = Depends(get_current_user)):
+    """Vendor requests a withdrawal. Admin must approve before funds leave the system."""
+    if data.amount <= 0:
+        raise HTTPException(400, "Amount must be positive")
+    w = await _get_or_create_wallet(user["id"])
+    if float(w.get("balance", 0)) < data.amount:
+        raise HTTPException(400, f"Insufficient balance: ${w.get('balance', 0):.2f}")
+    if data.method == "bank" and (not data.bank_account_holder or not (data.bank_iban or data.bank_account_number)):
+        raise HTTPException(400, "Bank account holder + IBAN or account number required for bank payout")
+    req = {
+        "id": str(uuid.uuid4()),
+        "user_id": user["id"],
+        "wallet_id": w["id"],
+        "amount": round(float(data.amount), 2),
+        "method": data.method,
+        "bank_name": data.bank_name,
+        "bank_account_holder": data.bank_account_holder,
+        "bank_account_number": data.bank_account_number,
+        "bank_iban": data.bank_iban,
+        "bank_swift": data.bank_swift,
+        "notes": data.notes,
+        "status": "pending",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.withdrawals.insert_one(req)
+    req.pop("_id", None)
+    # Notify admins
+    admins = await db.users.find({"role": "admin"}).to_list(50)
+    for adm in admins:
+        await db.notifications.insert_one({
+            "id": str(uuid.uuid4()), "user_id": adm["id"],
+            "type": "withdrawal_request",
+            "title": "Withdrawal request",
+            "body": f"{user.get('full_name')} requested ${data.amount:.2f} via {data.method}",
+            "data": {"withdrawal_id": req["id"], "user_id": user["id"]},
+            "read": False, "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+    return req
+
+@api.get("/admin/withdrawals")
+async def admin_list_withdrawals(status: Optional[str] = None, user = Depends(admin_only)):
+    q: dict = {}
+    if status: q["status"] = status
+    return await db.withdrawals.find(q, {"_id": 0}).sort("created_at", -1).to_list(500)
+
+class AdminProcessWithdrawalBody(BaseModel):
+    action: Literal["approve", "reject"]
+    reason: Optional[str] = None
+
+@api.post("/admin/withdrawals/{wid}/process")
+async def admin_process_withdrawal(wid: str, data: AdminProcessWithdrawalBody, user = Depends(admin_only)):
+    """Admin approves (debit + mark paid) or rejects (no debit) a withdrawal."""
+    req = await db.withdrawals.find_one({"id": wid}, {"_id": 0})
+    if not req: raise HTTPException(404, "Withdrawal not found")
+    if req["status"] != "pending":
+        raise HTTPException(400, f"Already processed (status={req['status']})")
+    now = datetime.now(timezone.utc).isoformat()
+    if data.action == "approve":
+        await _debit_wallet(req["user_id"], float(req["amount"]), "withdrawal", f"Withdrawal via {req['method']}", order_id=None)
+        await db.withdrawals.update_one({"id": wid}, {"$set": {"status": "approved", "processed_at": now, "processed_by": user["id"]}})
+        result_status = "approved"
+        notif_title = "Withdrawal approved ✓"
+        notif_body = f"${req['amount']:.2f} via {req['method']} processed."
+    else:
+        await db.withdrawals.update_one({"id": wid}, {"$set": {"status": "rejected", "processed_at": now, "processed_by": user["id"], "reject_reason": data.reason}})
+        result_status = "rejected"
+        notif_title = "Withdrawal rejected"
+        notif_body = data.reason or "Please contact support for details."
+    await db.notifications.insert_one({
+        "id": str(uuid.uuid4()), "user_id": req["user_id"],
+        "type": "withdrawal_update",
+        "title": notif_title, "body": notif_body,
+        "data": {"withdrawal_id": wid},
+        "read": False, "created_at": now,
+    })
+    return {"success": True, "status": result_status}
 
 # ===== CUSTOMER: Request a return (within 24h of delivery, not yet confirmed) =====
 class ReturnRequestBody(BaseModel):
@@ -2326,6 +2671,238 @@ async def customer_request_return(oid: str, data: ReturnRequestBody, user = Depe
             "read": False, "created_at": now,
         })
     return {"success": True, "return_status": "pending_admin_review"}
+
+# ============================================================
+# RETURN PROCESSING (Admin approves → partner picks up → vendor receives → customer refund)
+# ============================================================
+class AdminReturnDecision(BaseModel):
+    action: Literal["approve", "reject"]
+    delivery_partner_id: Optional[str] = None  # if approving, must pick a partner
+    reason: Optional[str] = None
+    refund_method: Literal["wallet", "stripe", "original"] = "wallet"  # how to refund customer
+
+@api.post("/admin/returns/{oid}/decide")
+async def admin_decide_return(oid: str, data: AdminReturnDecision, user = Depends(admin_only)):
+    """Admin approves/rejects a return request. On approve, assigns a partner for pickup."""
+    order = await db.orders.find_one({"id": oid}, {"_id": 0})
+    if not order: raise HTTPException(404, "Order not found")
+    if not order.get("return_requested"):
+        raise HTTPException(400, "No return request on this order")
+    if order.get("return_status") not in ["pending_admin_review", None]:
+        raise HTTPException(400, f"Already processed: {order.get('return_status')}")
+    now = datetime.now(timezone.utc).isoformat()
+    update: dict = {"updated_at": now}
+
+    if data.action == "reject":
+        update.update({
+            "return_status": "rejected",
+            "return_reject_reason": data.reason,
+            "return_processed_at": now,
+            "return_processed_by": user["id"],
+        })
+        await db.orders.update_one({"id": oid}, {"$set": update})
+        await db.notifications.insert_one({
+            "id": str(uuid.uuid4()),
+            "user_id": order.get("customer_id") or order.get("user_id"),
+            "type": "return_rejected",
+            "title": "Return request rejected",
+            "body": data.reason or "Return request was reviewed and rejected.",
+            "data": {"order_id": oid}, "read": False, "created_at": now,
+        })
+        return {"success": True, "return_status": "rejected"}
+
+    # APPROVE → assign a partner for pickup
+    partner = None
+    if data.delivery_partner_id:
+        partner = await db.delivery_partners.find_one({"id": data.delivery_partner_id, "status": "active"}, {"_id": 0, "api_key": 0})
+        if not partner: raise HTTPException(400, "Selected partner not active or not found")
+    else:
+        partner = await select_best_partner(order.get("city") or "", order.get("country") or "")
+    if not partner:
+        raise HTTPException(400, "No active partner available to pick up the return")
+
+    update.update({
+        "return_status": "pickup_scheduled",
+        "return_partner_id": partner["id"],
+        "return_partner_name": partner.get("company_name"),
+        "return_refund_method": data.refund_method,
+        "return_processed_at": now,
+        "return_processed_by": user["id"],
+    })
+    await db.orders.update_one({"id": oid}, {"$set": update})
+    # Notify customer + partner
+    await db.notifications.insert_one({
+        "id": str(uuid.uuid4()),
+        "user_id": order.get("customer_id") or order.get("user_id"),
+        "type": "return_approved",
+        "title": "✓ Return approved",
+        "body": f"{partner.get('company_name')} will pick up your return soon.",
+        "data": {"order_id": oid, "partner_id": partner["id"]},
+        "read": False, "created_at": now,
+    })
+    logger.info(f"RETURN APPROVED order={oid} partner={partner['id']} refund_method={data.refund_method}")
+    return {"success": True, "return_status": "pickup_scheduled", "partner": partner.get("company_name")}
+
+@api.post("/returns/{oid}/picked-up")
+async def return_picked_up(oid: str, user = Depends(get_current_user)):
+    """Partner marks the return as picked up from the customer."""
+    if user["role"] not in ["delivery", "admin"]:
+        raise HTTPException(403, "Delivery partner only")
+    order = await db.orders.find_one({"id": oid}, {"_id": 0})
+    if not order: raise HTTPException(404, "Order not found")
+    if order.get("return_status") != "pickup_scheduled":
+        raise HTTPException(400, f"Return is in '{order.get('return_status')}' state — cannot pick up")
+    now = datetime.now(timezone.utc).isoformat()
+    await db.orders.update_one({"id": oid}, {"$set": {
+        "return_status": "in_transit_to_vendor",
+        "return_picked_up_at": now,
+        "updated_at": now,
+    }})
+    return {"success": True, "return_status": "in_transit_to_vendor"}
+
+@api.post("/returns/{oid}/received-by-vendor")
+async def return_received_by_vendor(oid: str, user = Depends(get_current_user)):
+    """Vendor confirms receiving the returned items → triggers customer refund."""
+    if user["role"] not in ["vendor", "admin"]:
+        raise HTTPException(403, "Vendor only")
+    order = await db.orders.find_one({"id": oid}, {"_id": 0})
+    if not order: raise HTTPException(404, "Order not found")
+    if order.get("return_status") not in ["in_transit_to_vendor", "pickup_scheduled"]:
+        raise HTTPException(400, f"Return is in '{order.get('return_status')}' state")
+    now = datetime.now(timezone.utc).isoformat()
+    refund_amount = float(order.get("total") or 0)
+    refund_method = order.get("return_refund_method", "wallet")
+    customer_id = order.get("customer_id") or order.get("user_id")
+
+    refund_result: dict = {"method": refund_method, "status": "pending"}
+    try:
+        if refund_method == "wallet":
+            new_bal = await _credit_wallet(
+                customer_id, refund_amount,
+                kind="refund",
+                description=f"Refund for returned order #{oid[:8]}",
+                order_id=oid,
+            )
+            refund_result = {"method": "wallet", "status": "completed", "balance_after": new_bal}
+        elif refund_method == "stripe":
+            # Attempt Stripe refund if order has a session_id
+            sid = order.get("stripe_session_id")
+            if sid:
+                # Mark for offline refund — actual Stripe refund needs raw API key, not the emergent proxy
+                refund_result = {"method": "stripe", "status": "manual_required", "session_id": sid}
+            else:
+                # No stripe session — fall back to wallet
+                new_bal = await _credit_wallet(customer_id, refund_amount, "refund", f"Refund (Stripe fallback) #{oid[:8]}", order_id=oid)
+                refund_result = {"method": "wallet", "status": "completed", "balance_after": new_bal, "note": "Stripe session missing, credited wallet instead"}
+        else:
+            refund_result = {"method": refund_method, "status": "manual_required"}
+    except Exception as e:
+        logger.error(f"Refund error on {oid}: {e}")
+        refund_result = {"method": refund_method, "status": "failed", "error": str(e)[:200]}
+
+    # If vendor already got paid out, claw it back from their wallet (best-effort)
+    if order.get("vendor_payout_amount"):
+        try:
+            vendor_user_id = None
+            v = await db.vendors.find_one({"id": order.get("vendor_id")}, {"_id": 0}) if order.get("vendor_id") else None
+            vendor_user_id = v.get("owner_id") if v else None
+            if vendor_user_id:
+                # Don't fail the return if vendor balance is insufficient — log it
+                w = await _get_or_create_wallet(vendor_user_id)
+                clawback = min(float(order["vendor_payout_amount"]), float(w.get("balance", 0)))
+                if clawback > 0:
+                    await _debit_wallet(vendor_user_id, clawback, "refund_clawback",
+                                        f"Clawback for returned order #{oid[:8]}", order_id=oid)
+        except Exception as e:
+            logger.warning(f"Clawback skipped: {e}")
+
+    await db.orders.update_one({"id": oid}, {"$set": {
+        "return_status": "completed",
+        "status": "refunded",  # final order status
+        "return_completed_at": now,
+        "refund_amount": refund_amount,
+        "refund_result": refund_result,
+        "updated_at": now,
+    }})
+    # Notify customer
+    await db.notifications.insert_one({
+        "id": str(uuid.uuid4()), "user_id": customer_id,
+        "type": "refund_issued",
+        "title": "💸 Refund issued",
+        "body": f"${refund_amount:.2f} refunded via {refund_method}",
+        "data": {"order_id": oid},
+        "read": False, "created_at": now,
+    })
+    return {"success": True, "return_status": "completed", "refund": refund_result}
+
+# ============================================================
+# PAGE VIEW COUNTERS (#2)
+# ============================================================
+class PageViewBody(BaseModel):
+    type: Literal["product", "vendor", "store", "ad", "campaign"]
+    id: str
+
+@api.post("/track/view")
+async def track_view(data: PageViewBody, request: Request):
+    """Anonymous-tolerant view counter. Dedupes by IP+entity within 60 min."""
+    import hashlib
+    ip = request.client.host if request.client else ""
+    ip_hash = hashlib.sha256(f"{ip}-{data.id}".encode()).hexdigest()[:32]
+    # Dedupe window: 1 hour
+    one_hour_ago = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    existing = await db.page_views.find_one({
+        "entity_type": data.type,
+        "entity_id": data.id,
+        "ip_hash": ip_hash,
+        "created_at": {"$gt": one_hour_ago},
+    })
+    if existing:
+        return {"counted": False, "reason": "duplicate within 1h"}
+    # Try to attach the user if authenticated
+    user_id = None
+    try:
+        auth = request.headers.get("authorization") or request.headers.get("Authorization")
+        if auth and auth.startswith("Bearer "):
+            tok = auth.replace("Bearer ", "").strip()
+            payload = jwt.decode(tok, os.environ.get("JWT_SECRET", "dev-secret"), algorithms=[os.environ.get("JWT_ALGORITHM", "HS256")])
+            user_id = payload.get("user_id") or payload.get("sub")
+    except Exception:
+        pass
+    now = datetime.now(timezone.utc).isoformat()
+    view = {
+        "id": str(uuid.uuid4()),
+        "entity_type": data.type,
+        "entity_id": data.id,
+        "ip_hash": ip_hash,
+        "user_id": user_id,
+        "created_at": now,
+    }
+    await db.page_views.insert_one(view)
+    # Increment a denormalized counter for fast reads
+    coll_map = {"product": "products", "vendor": "vendors", "store": "vendors", "ad": "ad_campaigns", "campaign": "ad_campaigns"}
+    coll = coll_map.get(data.type)
+    if coll:
+        await db[coll].update_one({"id": data.id}, {"$inc": {"views_count": 1}})
+    # Goal-driven ads: increment achieved_count for any active 'views' campaign on this entity
+    try:
+        await _bump_goal_progress(data.type, data.id, "views", 1)
+    except Exception:
+        pass
+    return {"counted": True}
+
+@api.get("/track/views/{etype}/{eid}")
+async def get_views(etype: str, eid: str):
+    """Return view stats for an entity: total + today/week/month + denormalized count."""
+    if etype not in ["product", "vendor", "store", "ad", "campaign"]:
+        raise HTTPException(400, "Invalid entity type")
+    total = await db.page_views.count_documents({"entity_type": etype, "entity_id": eid})
+    today_iso = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    week_iso = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+    month_iso = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+    today = await db.page_views.count_documents({"entity_type": etype, "entity_id": eid, "created_at": {"$gt": today_iso}})
+    week = await db.page_views.count_documents({"entity_type": etype, "entity_id": eid, "created_at": {"$gt": week_iso}})
+    month = await db.page_views.count_documents({"entity_type": etype, "entity_id": eid, "created_at": {"$gt": month_iso}})
+    return {"total": total, "today": today, "week": week, "month": month}
 
 # ===== CUSTOMER: Return Eligibility (24h after delivery, only if NOT confirmed) =====
 @api.get("/orders/{oid}/return-eligibility")

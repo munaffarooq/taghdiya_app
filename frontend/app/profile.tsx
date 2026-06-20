@@ -161,6 +161,15 @@ export default function Profile() {
               <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={18} color={colors.textDim} />
             </TouchableOpacity>
 
+            <TouchableOpacity testID="goto-wallet" style={styles.linkRow} onPress={() => router.push('/wallet')}>
+              <Ionicons name="wallet" size={22} color={colors.primary} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.linkTxt}>{lang === 'ar' ? '💰 محفظتي' : '💰 My Wallet'}</Text>
+                <Text style={styles.linkSub}>{lang === 'ar' ? 'الأرصدة وطلب السحب' : 'Balances & withdrawal requests'}</Text>
+              </View>
+              <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={18} color={colors.textDim} />
+            </TouchableOpacity>
+
             <TouchableOpacity testID="goto-notifications" style={styles.linkRow} onPress={() => router.push('/notifications')}>
               <Ionicons name="notifications" size={22} color="#7BBED8" />
               <Text style={styles.linkTxt}>{t('notifications')}</Text>
