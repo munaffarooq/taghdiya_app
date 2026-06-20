@@ -18,17 +18,38 @@ LogBox.ignoreLogs([
 
 // On web: silence the dev red-overlay for transient font/load errors
 if (Platform.OS === 'web' && typeof window !== 'undefined') {
+  const FONT_PATTERNS = ['timeout exceeded', 'FontFaceObserver', 'Failed to load font', '6000ms', '3000ms'];
+  const isFontNoise = (msg: string) => FONT_PATTERNS.some(p => msg && msg.includes(p));
+
+  // Override console.error (used by RN devtools to render the red overlay)
   const origError = window.console.error;
   window.console.error = (...args: any[]) => {
     const msg = String(args[0] || '');
-    if (msg.includes('timeout exceeded') || msg.includes('FontFaceObserver') || msg.includes('Failed to load font')) return;
+    if (isFontNoise(msg)) return;
     origError(...args);
   };
-  // Swallow unhandled rejections from FontFaceObserver
-  window.addEventListener('unhandledrejection', (e) => {
+  // Swallow ALL unhandled rejections from FontFaceObserver
+  window.addEventListener('unhandledrejection', (e: any) => {
     const msg = String(e?.reason?.message || e?.reason || '');
-    if (msg.includes('timeout exceeded') || msg.includes('font')) { e.preventDefault(); }
-  });
+    if (isFontNoise(msg)) { e.preventDefault(); e.stopImmediatePropagation?.(); }
+  }, true);
+  // Catch synchronous errors from FontFaceObserver too
+  window.addEventListener('error', (e: any) => {
+    const msg = String(e?.message || e?.error?.message || '');
+    if (isFontNoise(msg)) { e.preventDefault(); e.stopImmediatePropagation?.(); return false; }
+  }, true);
+  // Suppress the bigger Expo dev error overlay if it's a font error
+  try {
+    const ErrorUtils: any = (global as any).ErrorUtils;
+    if (ErrorUtils && ErrorUtils.setGlobalHandler) {
+      const prev = ErrorUtils.getGlobalHandler?.();
+      ErrorUtils.setGlobalHandler((err: any, isFatal: any) => {
+        const msg = String(err?.message || err || '');
+        if (isFontNoise(msg)) return;  // swallow
+        prev?.(err, isFatal);
+      });
+    }
+  } catch (_e) { /* */ }
 }
 
 export default function RootLayout() {

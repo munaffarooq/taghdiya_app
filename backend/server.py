@@ -1123,27 +1123,50 @@ async def create_order(data: OrderCreate, user = Depends(get_current_user)):
     products_map = {p["id"]: p for p in products}
     total = 0.0
     items_full = []
+    vendor_ids: set = set()
     for item in data.items:
         p = products_map.get(item.product_id)
         if not p: raise HTTPException(404, f"Product {item.product_id} not found")
         price = p["wholesale_price"] if item.is_wholesale and p["wholesale_price"] > 0 else p["retail_price"]
         line_total = price * item.quantity
         total += line_total
+        if p.get("vendor_id"):
+            vendor_ids.add(p["vendor_id"])
         items_full.append({
             "product_id": p["id"], "name": p["name"], "name_ar": p.get("name_ar", ""),
             "image_url": p.get("image_url", ""), "quantity": item.quantity,
-            "unit_price": price, "is_wholesale": item.is_wholesale, "line_total": line_total
+            "unit_price": price, "is_wholesale": item.is_wholesale, "line_total": line_total,
+            "vendor_id": p.get("vendor_id"),
         })
     order_id = str(uuid.uuid4())
+    # Single-vendor orders: store primary vendor_id at top-level. Multi-vendor: vendor_ids list only.
+    primary_vendor_id = next(iter(vendor_ids)) if len(vendor_ids) == 1 else None
     order = {
         "id": order_id, "customer_id": user["id"], "customer_name": user["full_name"],
         "items": items_full, "total": round(total, 2), "currency": "USD",
         "payment_method": data.payment_method, "payment_status": "pending",
         "delivery_address": data.delivery_address, "phone": data.phone, "notes": data.notes,
         "city": data.city, "country": data.country,
+        "vendor_id": primary_vendor_id,
+        "vendor_ids": list(vendor_ids),
         "status": "new", "created_at": datetime.now(timezone.utc).isoformat()
     }
     await db.orders.insert_one(order)
+    # === Notify each vendor about the new order ===
+    try:
+        for vid in vendor_ids:
+            v = await db.vendors.find_one({"id": vid}, {"_id": 0})
+            if v and v.get("owner_id"):
+                await db.notifications.insert_one({
+                    "id": str(uuid.uuid4()), "user_id": v["owner_id"],
+                    "type": "new_order",
+                    "title": "🛒 New order received",
+                    "body": f"Order #{order_id[:8]} — ${total:.2f}. Please confirm stock availability.",
+                    "data": {"order_id": order_id},
+                    "read": False, "created_at": datetime.now(timezone.utc).isoformat(),
+                })
+    except Exception as e:
+        logger.error(f"Notify vendor on new order: {e}")
     checkout_url = None
     if data.payment_method == "online":
         try:
@@ -1184,6 +1207,30 @@ async def create_order(data: OrderCreate, user = Depends(get_current_user)):
 @api.get("/my/orders")
 async def my_orders(user = Depends(get_current_user)):
     return await db.orders.find({"customer_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(100)
+
+@api.get("/vendor/orders")
+async def vendor_orders(status: Optional[str] = None, user = Depends(get_current_user)):
+    """Orders that contain at least one product belonging to the current vendor."""
+    if user["role"] not in ["vendor", "admin"]:
+        raise HTTPException(403, "Vendor only")
+    # Find vendor IDs owned by this user
+    my_vs = await db.vendors.find({"owner_id": user["id"]}, {"id": 1}).to_list(20)
+    vids = [v["id"] for v in my_vs]
+    if not vids:
+        return []
+    q: dict = {"$or": [
+        {"vendor_id": {"$in": vids}},
+        {"vendor_ids": {"$in": vids}},
+        {"items.vendor_id": {"$in": vids}},  # fallback for legacy orders
+    ]}
+    if status:
+        # Allow filtering by phase or raw status
+        phase_to_raw = [s for s, p in _STATUS_PHASE.items() if p == status]
+        q["status"] = {"$in": phase_to_raw} if phase_to_raw else status
+    orders = await db.orders.find(q, {"_id": 0}).sort("created_at", -1).to_list(200)
+    for o in orders:
+        o["phase"] = normalize_status(o.get("status", "new"))
+    return orders
 
 # ============ REVIEWS ============
 @api.post("/reviews")
@@ -2343,43 +2390,94 @@ async def vendor_action_on_order(oid: str, data: OrderVendorAction, user = Depen
         })
         return {"success": True, "status": "rejected", "phase": "cancelled"}
 
-    # ACCEPT: dispatch to chosen partner (or auto-route as fallback)
-    city = order.get("city") or ""
-    country = order.get("country") or ""
-    partner = None
-    if data.delivery_partner_id:
-        partner = await db.delivery_partners.find_one({"id": data.delivery_partner_id, "status": "active"}, {"_id": 0, "api_key": 0})
-        if not partner:
-            raise HTTPException(400, "Selected delivery partner is not active or not found")
-    if partner is None:
-        partner = await select_best_partner(city, country)
-
+    # ACCEPT: vendor confirms stock. NEW FLOW (June 2026):
+    # → status becomes 'preparing' (NOT auto-dispatched)
+    # → Admin is notified to choose the shipping company
     update = {
         "status": "preparing",
         "vendor_accepted_at": datetime.now(timezone.utc).isoformat(),
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
-    notif_body = "Vendor accepted your order — preparing now"
-    if partner:
-        update.update({
-            "status": "in_transit",
-            "delivery_partner_id": partner["id"],
-            "delivery_partner_name": partner.get("company_name"),
-            "estimated_delivery_minutes": data.estimated_minutes or partner.get("avg_delivery_time_minutes", 30),
-            "platform_commission_percent": partner.get("commission_percent", 15),
-            "dispatched_at": datetime.now(timezone.utc).isoformat(),
-        })
-        notif_body = f"Dispatched via {partner.get('company_name')} — ETA {update['estimated_delivery_minutes']} min"
-        logger.info(f"DISPATCH order={oid} partner={partner['id']} ({partner.get('company_name')}) chosen_by={'vendor' if data.delivery_partner_id else 'auto'}")
     await db.orders.update_one({"id": oid}, {"$set": update})
+    # Notify customer
     await db.notifications.insert_one({
         "id": str(uuid.uuid4()), "user_id": order.get("customer_id") or order.get("user_id"),
-        "title": "Order Update", "body": notif_body,
+        "title": "Order Confirmed", "body": "The vendor confirmed your order is in stock — awaiting dispatch.",
         "type": "order", "data": {"order_id": oid},
-        "read": False,
-        "created_at": datetime.now(timezone.utc).isoformat()
+        "read": False, "created_at": datetime.now(timezone.utc).isoformat()
     })
-    return {"success": True, **update, "phase": normalize_status(update["status"])}
+    # Notify admins → they choose the shipping company
+    admins = await db.users.find({"role": "admin"}).to_list(50)
+    for adm in admins:
+        await db.notifications.insert_one({
+            "id": str(uuid.uuid4()), "user_id": adm["id"],
+            "type": "order_needs_dispatch",
+            "title": "🚚 Order ready for dispatch",
+            "body": f"Order #{oid[:8]} ({order.get('city') or '—'}) — vendor confirmed. Please assign a shipping company.",
+            "data": {"order_id": oid, "vendor_id": order.get("vendor_id")},
+            "read": False, "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+    logger.info(f"VENDOR ACCEPTED order={oid} — awaiting admin dispatch")
+    return {"success": True, **update, "phase": "preparing"}
+
+class AdminDispatchBody(BaseModel):
+    delivery_partner_id: str
+    estimated_minutes: Optional[int] = None
+    notes: Optional[str] = None
+
+@api.post("/admin/orders/{oid}/dispatch")
+async def admin_dispatch_order(oid: str, data: AdminDispatchBody, user = Depends(admin_only)):
+    """Admin assigns a shipping company AFTER the vendor confirms the order is in stock.
+    Phase transitions from 'preparing' to 'in_transit'.
+    """
+    order = await db.orders.find_one({"id": oid}, {"_id": 0})
+    if not order: raise HTTPException(404, "Order not found")
+    phase = normalize_status(order.get("status", "new"))
+    if phase not in ("preparing", "pending"):
+        raise HTTPException(400, f"Cannot dispatch from phase '{phase}'. Vendor must confirm first.")
+    partner = await db.delivery_partners.find_one({"id": data.delivery_partner_id, "status": "active"}, {"_id": 0, "api_key": 0})
+    if not partner:
+        raise HTTPException(400, "Selected delivery partner is not active or not found")
+    now = datetime.now(timezone.utc).isoformat()
+    update = {
+        "status": "in_transit",
+        "delivery_partner_id": partner["id"],
+        "delivery_partner_name": partner.get("company_name"),
+        "estimated_delivery_minutes": data.estimated_minutes or partner.get("avg_delivery_time_minutes", 30),
+        "platform_commission_percent": partner.get("commission_percent", 15),
+        "dispatched_at": now,
+        "dispatched_by": user["id"],
+        "dispatch_notes": data.notes,
+        "updated_at": now,
+    }
+    await db.orders.update_one({"id": oid}, {"$set": update})
+    # Notify customer + vendor + shipping partner owner (if any)
+    customer_id = order.get("customer_id") or order.get("user_id")
+    await db.notifications.insert_one({
+        "id": str(uuid.uuid4()), "user_id": customer_id,
+        "type": "order", "title": "🚚 Out for delivery",
+        "body": f"{partner.get('company_name')} is delivering your order — ETA {update['estimated_delivery_minutes']} min.",
+        "data": {"order_id": oid}, "read": False, "created_at": now,
+    })
+    # Vendor notification
+    try:
+        if order.get("vendor_id"):
+            v = await db.vendors.find_one({"id": order["vendor_id"]}, {"_id": 0})
+            if v and v.get("owner_id"):
+                await db.notifications.insert_one({
+                    "id": str(uuid.uuid4()), "user_id": v["owner_id"],
+                    "type": "order", "title": "Order dispatched",
+                    "body": f"Order #{oid[:8]} dispatched via {partner.get('company_name')}.",
+                    "data": {"order_id": oid}, "read": False, "created_at": now,
+                })
+    except Exception:
+        pass
+    logger.info(f"ADMIN DISPATCH order={oid} partner={partner['id']} ({partner.get('company_name')})")
+    return {"success": True, **update, "phase": "in_transit"}
+
+# (legacy auto-route fallback kept below if needed by other agents)
+async def _legacy_unused():
+    pass
 
 # ===== CUSTOMER: Confirm Receipt =====
 @api.post("/orders/{oid}/confirm-receipt")

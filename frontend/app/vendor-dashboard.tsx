@@ -22,6 +22,8 @@ export default function VendorDashboard() {
   const [loading, setLoading] = useState(true);
   const [myVendor, setMyVendor] = useState<any>(null);
   const [products, setProducts] = useState<any[]>([]);
+  const [orders, setOrders] = useState<any[]>([]);
+  const [ordersLoading, setOrdersLoading] = useState(false);
 
   // Store form
   const [store, setStore] = useState({ name: '', name_ar: '', type: 'store', description: '', city: '', country: '', cover_url: '', logo_url: '', video_url: '' });
@@ -46,6 +48,7 @@ export default function VendorDashboard() {
         // Vendor sees ALL their products including pending / rejected ones
         const ps = await api(`/products?vendor_id=${vs[0].id}&include_pending=true`);
         setProducts(ps);
+        loadOrders();
         // Auto-open add-product if requested via query param
         if (params?.action === 'add-product') {
           setMode('add-product');
@@ -53,6 +56,33 @@ export default function VendorDashboard() {
       }
     } catch {}
     setLoading(false);
+  };
+
+  const loadOrders = async () => {
+    setOrdersLoading(true);
+    try {
+      const o = await api('/vendor/orders');
+      setOrders(Array.isArray(o) ? o : []);
+    } catch (_e) {
+      setOrders([]);
+    }
+    setOrdersLoading(false);
+  };
+
+  const acceptOrder = async (oid: string) => {
+    try {
+      await api(`/orders/${oid}/vendor-action`, { method: 'POST', body: JSON.stringify({ action: 'accept' }) });
+      Alert.alert('✓', lang === 'ar' ? 'تم تأكيد توفر المنتج. الأدمن سيختار شركة الشحن.' : 'Stock confirmed. Admin will assign a shipping company.');
+      loadOrders();
+    } catch (e: any) { Alert.alert('Error', e.message || 'Failed'); }
+  };
+
+  const rejectOrder = async (oid: string) => {
+    try {
+      await api(`/orders/${oid}/vendor-action`, { method: 'POST', body: JSON.stringify({ action: 'reject', reason: 'Out of stock' }) });
+      Alert.alert('✓', lang === 'ar' ? 'تم الرفض' : 'Rejected');
+      loadOrders();
+    } catch (e: any) { Alert.alert('Error', e.message || 'Failed'); }
   };
 
   const createStore = async () => {
@@ -162,6 +192,59 @@ export default function VendorDashboard() {
                     <Text style={styles.toolSub}>{lang === 'ar' ? 'مبيعات وزوار' : 'Sales & visitors'}</Text>
                   </TouchableOpacity>
                 </View>
+
+                <View style={[{ flexDirection: isRTL ? 'row-reverse' : 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: space.lg }]}>
+                  <Text style={styles.section}>📦 {lang === 'ar' ? 'طلباتي' : 'My Orders'} ({orders.length})</Text>
+                  <TouchableOpacity onPress={loadOrders} style={[styles.smallBtn, { backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border }]}>
+                    <Ionicons name="refresh" size={14} color={colors.text} />
+                    <Text style={[styles.smallBtnTxt, { color: colors.text }]}>{lang === 'ar' ? 'تحديث' : 'Refresh'}</Text>
+                  </TouchableOpacity>
+                </View>
+                {ordersLoading ? <ActivityIndicator color={colors.primary} style={{ marginTop: 10 }} /> : null}
+                {!ordersLoading && orders.length === 0 && (
+                  <View style={{ backgroundColor: colors.card, padding: 18, borderRadius: 12, alignItems: 'center', marginTop: 8, borderWidth: 1, borderColor: colors.border, borderStyle: 'dashed' }}>
+                    <Ionicons name="receipt-outline" size={36} color={colors.textMuted} />
+                    <Text style={{ color: colors.textDim, marginTop: 6, fontSize: 12, fontWeight: '700' }}>
+                      {lang === 'ar' ? 'لا توجد طلبات بعد' : 'No orders yet'}
+                    </Text>
+                  </View>
+                )}
+                {orders.map((o: any) => {
+                  const phase = o.phase || 'pending';
+                  const phaseColor: any = { pending: '#FFB347', preparing: '#7BBED8', in_transit: '#E8B86C', delivered: colors.primary, confirmed: '#82C875', cancelled: '#D87B7B' };
+                  const phaseLabelAr: any = { pending: 'قيد التنفيذ', preparing: 'قيد الإعداد', in_transit: 'قيد التوصيل', delivered: 'تم التوصيل', confirmed: 'تم الاستلام', cancelled: 'ملغي' };
+                  return (
+                    <View key={o.id} style={[{ flexDirection: isRTL ? 'row-reverse' : 'row', backgroundColor: colors.card, borderRadius: 12, padding: 12, marginTop: 8, borderWidth: 1, borderColor: colors.border, gap: 10 }]}>
+                      <Ionicons name="cube" size={28} color={phaseColor[phase] || colors.textDim} />
+                      <View style={{ flex: 1 }}>
+                        <View style={[{ flexDirection: isRTL ? 'row-reverse' : 'row', justifyContent: 'space-between' }]}>
+                          <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>#{o.id.slice(0, 8)} • ${o.total}</Text>
+                          <View style={{ backgroundColor: (phaseColor[phase] || '#777') + '22', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
+                            <Text style={{ color: phaseColor[phase] || '#777', fontSize: 10, fontWeight: '900' }}>{lang === 'ar' ? phaseLabelAr[phase] : phase}</Text>
+                          </View>
+                        </View>
+                        <Text style={{ color: colors.textDim, fontSize: 11, marginTop: 4 }}>👤 {o.customer_name} • 📞 {o.phone || '—'}</Text>
+                        <Text style={{ color: colors.textDim, fontSize: 11 }}>📍 {o.delivery_address || `${o.city || '—'}`}</Text>
+                        <Text style={{ color: colors.textDim, fontSize: 11 }}>🛒 {(o.items || []).length} {lang === 'ar' ? 'عنصر' : 'items'}</Text>
+                        {o.delivery_partner_name ? (
+                          <Text style={{ color: colors.accent, fontSize: 11, marginTop: 2 }}>🚚 {o.delivery_partner_name}</Text>
+                        ) : null}
+                        {phase === 'pending' && (
+                          <View style={[{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 6, marginTop: 8 }]}>
+                            <TouchableOpacity testID={`vendor-accept-${o.id}`} style={{ flex: 1, flexDirection: 'row', gap: 4, justifyContent: 'center', alignItems: 'center', backgroundColor: colors.primary, padding: 8, borderRadius: 8 }} onPress={() => acceptOrder(o.id)}>
+                              <Ionicons name="checkmark-circle" size={14} color={colors.primaryText} />
+                              <Text style={{ color: colors.primaryText, fontWeight: '900', fontSize: 11 }}>{lang === 'ar' ? 'تأكيد التوفر' : 'Confirm Stock'}</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity testID={`vendor-reject-${o.id}`} style={{ flex: 1, flexDirection: 'row', gap: 4, justifyContent: 'center', alignItems: 'center', backgroundColor: '#D87B7B', padding: 8, borderRadius: 8 }} onPress={() => rejectOrder(o.id)}>
+                              <Ionicons name="close-circle" size={14} color="#fff" />
+                              <Text style={{ color: '#fff', fontWeight: '900', fontSize: 11 }}>{lang === 'ar' ? 'رفض' : 'Reject'}</Text>
+                            </TouchableOpacity>
+                          </View>
+                        )}
+                      </View>
+                    </View>
+                  );
+                })}
 
                 <View style={[{ flexDirection: isRTL ? 'row-reverse' : 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: space.lg }]}>
                   <Text style={styles.section}>{t('products')} ({products.length})</Text>

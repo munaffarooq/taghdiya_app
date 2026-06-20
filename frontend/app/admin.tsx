@@ -662,6 +662,39 @@ export default function Admin() {
                           <Text style={[styles.statusPillTxt, { color: '#D87B7B' }]}>↩️ {lang === 'ar' ? 'طلب استرجاع' : 'Return Requested'}</Text>
                         </View>
                       ) : null}
+                      {/* Admin can dispatch when phase=preparing (vendor confirmed stock) */}
+                      {ph === 'preparing' && !o.delivery_partner_id && (
+                        <TouchableOpacity testID={`dispatch-${o.id}`} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, backgroundColor: colors.primary, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, marginTop: 8, alignSelf: 'flex-start' }} onPress={async () => {
+                          try {
+                            const r = await api(`/orders/${o.id}/eligible-partners`);
+                            const partners = (r && r.partners) || [];
+                            if (partners.length === 0) {
+                              Alert.alert(lang === 'ar' ? 'لا توجد شركات شحن' : 'No partners', lang === 'ar' ? `لا توجد شركة شحن تغطي ${o.city || 'هذه المنطقة'}.` : `No active partner covers ${o.city || 'this area'}.`);
+                              return;
+                            }
+                            const lines = partners.map((p: any, i: number) => `${i + 1}. ${p.company_name} • ⭐${(p.rating || 0).toFixed(1)} • ETA ${p.avg_delivery_time_minutes}m • ${p.commission_percent}%`).join('\n');
+                            // Simple prompt — use the recommended one for now
+                            const chosen = partners[0];
+                            Alert.alert(
+                              lang === 'ar' ? 'تعيين شركة الشحن' : 'Assign Shipping',
+                              `${lang === 'ar' ? 'الموصى به:' : 'Recommended:'} ${chosen.company_name}\n\n${lang === 'ar' ? 'الخيارات المتاحة:' : 'Available options:'}\n${lines}`,
+                              [
+                                { text: lang === 'ar' ? 'إلغاء' : 'Cancel', style: 'cancel' },
+                                { text: lang === 'ar' ? `تعيين ${chosen.company_name}` : `Assign ${chosen.company_name}`, onPress: async () => {
+                                  try {
+                                    await api(`/admin/orders/${o.id}/dispatch`, { method: 'POST', body: { delivery_partner_id: chosen.id } });
+                                    Alert.alert('✓', lang === 'ar' ? 'تم التعيين' : 'Dispatched');
+                                    reload();
+                                  } catch (e: any) { Alert.alert('Error', e.message); }
+                                }},
+                              ]
+                            );
+                          } catch (e: any) { Alert.alert('Error', e.message); }
+                        }}>
+                          <Ionicons name="car" size={14} color={colors.primaryText} />
+                          <Text style={{ color: colors.primaryText, fontWeight: '800', fontSize: 11 }}>{lang === 'ar' ? '🚚 تعيين شركة شحن' : '🚚 Assign Shipping'}</Text>
+                        </TouchableOpacity>
+                      )}
                       <Text style={[styles.itemMeta, { marginTop: 6, fontSize: 10 }]}>{new Date(o.created_at).toLocaleString()}</Text>
                     </View>
                     <TouchableOpacity onPress={() => router.push(`/track/${o.id}` as any)} style={[styles.actionBtn, { borderColor: colors.primary + '55' }]}>
