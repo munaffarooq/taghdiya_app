@@ -673,17 +673,18 @@ export default function Admin() {
                       <View style={[{ flexDirection: 'row', gap: 6, marginTop: 8, flexWrap: 'wrap' }]}>
                         {/* Cancel order — any non-terminal status */}
                         {!['cancelled', 'confirmed', 'delivered'].includes(ph) && (
-                          <TouchableOpacity testID={`cancel-${o.id}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#D87B7B', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }} onPress={() => {
-                            Alert.alert(
-                              lang === 'ar' ? 'إلغاء الطلب' : 'Cancel Order',
-                              lang === 'ar' ? `هل تريد إلغاء الطلب #${o.id.slice(0,8)}؟` : `Cancel order #${o.id.slice(0,8)}?`,
-                              [
-                                { text: lang === 'ar' ? 'لا' : 'No', style: 'cancel' },
-                                { text: lang === 'ar' ? 'نعم، ألغِ' : 'Yes, cancel', style: 'destructive', onPress: async () => {
-                                  try { await api(`/admin/orders/${o.id}/cancel`, { method: 'POST', body: {} }); Alert.alert('✓', lang === 'ar' ? 'تم الإلغاء' : 'Cancelled'); reload(); } catch (e: any) { Alert.alert('Error', e.message); }
-                                }}
-                              ]
-                            );
+                          <TouchableOpacity testID={`cancel-${o.id}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#D87B7B', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }} onPress={async () => {
+                            const ok = (typeof window !== 'undefined' && window.confirm)
+                              ? window.confirm(lang === 'ar' ? `هل تريد إلغاء الطلب #${o.id.slice(0,8)}؟` : `Cancel order #${o.id.slice(0,8)}?`)
+                              : true;
+                            if (!ok) return;
+                            try {
+                              await api(`/admin/orders/${o.id}/cancel`, { method: 'POST', body: JSON.stringify({}) });
+                              if (typeof window !== 'undefined' && window.alert) window.alert(lang === 'ar' ? '✓ تم الإلغاء' : '✓ Cancelled');
+                              reload();
+                            } catch (e: any) {
+                              if (typeof window !== 'undefined' && window.alert) window.alert(`Error: ${e.message}`);
+                            }
                           }}>
                             <Ionicons name="close-circle" size={13} color="#fff" />
                             <Text style={{ color: '#fff', fontWeight: '800', fontSize: 11 }}>{lang === 'ar' ? 'إلغاء' : 'Cancel'}</Text>
@@ -691,26 +692,27 @@ export default function Admin() {
                         )}
 
                         {/* Change status — manual override */}
-                        <TouchableOpacity testID={`status-${o.id}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: colors.accent, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }} onPress={() => {
-                          const phases = [
-                            { k: 'pending', l: lang === 'ar' ? 'قيد التنفيذ' : 'Pending' },
-                            { k: 'preparing', l: lang === 'ar' ? 'قيد الإعداد' : 'Preparing' },
-                            { k: 'in_transit', l: lang === 'ar' ? 'قيد التوصيل' : 'In Transit' },
-                            { k: 'delivered', l: lang === 'ar' ? 'تم التوصيل' : 'Delivered' },
-                          ];
-                          Alert.alert(
-                            lang === 'ar' ? 'تغيير حالة الطلب' : 'Change Order Status',
-                            lang === 'ar' ? `الحالة الحالية: ${ph}` : `Current: ${ph}`,
-                            [
-                              ...phases.filter(p => p.k !== ph).map(p => ({
-                                text: p.l,
-                                onPress: async () => {
-                                  try { await api(`/admin/orders/${o.id}/status`, { method: 'POST', body: { status: p.k } }); Alert.alert('✓', `→ ${p.l}`); reload(); } catch (e: any) { Alert.alert('Error', e.message); }
-                                }
-                              })),
-                              { text: lang === 'ar' ? 'إلغاء' : 'Cancel', style: 'cancel' }
-                            ]
-                          );
+                        <TouchableOpacity testID={`status-${o.id}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: colors.accent, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }} onPress={async () => {
+                          const opts = lang === 'ar'
+                            ? '1) قيد التنفيذ\n2) قيد الإعداد\n3) قيد التوصيل\n4) تم التوصيل\n\nاكتب الرقم (1-4):'
+                            : '1) pending\n2) preparing\n3) in_transit\n4) delivered\n\nEnter number (1-4):';
+                          const choice = (typeof window !== 'undefined' && window.prompt)
+                            ? window.prompt(opts, '')
+                            : '';
+                          if (!choice) return;
+                          const map: Record<string, string> = { '1': 'pending', '2': 'preparing', '3': 'in_transit', '4': 'delivered' };
+                          const status = map[choice.trim()];
+                          if (!status) {
+                            if (typeof window !== 'undefined' && window.alert) window.alert(lang === 'ar' ? 'رقم غير صحيح' : 'Invalid number');
+                            return;
+                          }
+                          try {
+                            await api(`/admin/orders/${o.id}/status`, { method: 'POST', body: JSON.stringify({ status }) });
+                            if (typeof window !== 'undefined' && window.alert) window.alert(`✓ → ${status}`);
+                            reload();
+                          } catch (e: any) {
+                            if (typeof window !== 'undefined' && window.alert) window.alert(`Error: ${e.message}`);
+                          }
                         }}>
                           <Ionicons name="swap-vertical" size={13} color={colors.primaryText} />
                           <Text style={{ color: colors.primaryText, fontWeight: '800', fontSize: 11 }}>{lang === 'ar' ? 'تغيير الحالة' : 'Change Status'}</Text>
@@ -724,7 +726,9 @@ export default function Admin() {
                             const r = await api(`/orders/${o.id}/eligible-partners`);
                             const partners = (r && r.partners) || [];
                             if (partners.length === 0) {
-                              Alert.alert(lang === 'ar' ? 'لا توجد شركات شحن' : 'No partners', lang === 'ar' ? `لا توجد شركة شحن تغطي ${o.city || 'هذه المنطقة'}.` : `No active partner covers ${o.city || 'this area'}.`);
+                              const msg = lang === 'ar' ? `لا توجد شركة شحن تغطي ${o.city || 'هذه المنطقة'}.` : `No active partner covers ${o.city || 'this area'}.`;
+                              if (typeof window !== 'undefined' && window.alert) window.alert(msg);
+                              else Alert.alert('!', msg);
                               return;
                             }
                             // Open the dispatch modal
@@ -734,7 +738,9 @@ export default function Admin() {
                             const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
                             setScheduledAt(tomorrow.toISOString().slice(0, 16));
                             setDispatchNotes('');
-                          } catch (e: any) { Alert.alert('Error', e.message); }
+                          } catch (e: any) {
+                            if (typeof window !== 'undefined' && window.alert) window.alert(`Error: ${e.message}`);
+                          }
                         }}>
                           <Ionicons name="car" size={14} color={colors.primaryText} />
                           <Text style={{ color: colors.primaryText, fontWeight: '800', fontSize: 11 }}>{lang === 'ar' ? '🚚 تعيين شركة شحن' : '🚚 Assign Shipping'}</Text>
