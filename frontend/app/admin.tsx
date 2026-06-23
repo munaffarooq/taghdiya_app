@@ -13,6 +13,13 @@ type Tab = 'overview' | 'users' | 'vendors' | 'pending-vendors' | 'products' | '
 
 export default function Admin() {
   const router = useRouter();
+  // Dispatch modal state (Admin → assign shipping company)
+  const [dispatchOrder, setDispatchOrder] = useState<any>(null);
+  const [eligiblePartners, setEligiblePartners] = useState<any[]>([]);
+  const [chosenPartnerId, setChosenPartnerId] = useState<string>('');
+  const [scheduledAt, setScheduledAt] = useState<string>('');
+  const [dispatchNotes, setDispatchNotes] = useState<string>('');
+  const [dispatchBusy, setDispatchBusy] = useState(false);
   const { t, lang, isRTL } = useI18n();
   const { user, api } = useAuth();
   const guard = useAuthGuard({ roles: ['admin'] });
@@ -672,33 +679,13 @@ export default function Admin() {
                               Alert.alert(lang === 'ar' ? 'لا توجد شركات شحن' : 'No partners', lang === 'ar' ? `لا توجد شركة شحن تغطي ${o.city || 'هذه المنطقة'}.` : `No active partner covers ${o.city || 'this area'}.`);
                               return;
                             }
-                            const lines = partners.map((p: any, i: number) => `${i + 1}. ${p.company_name} • ⭐${(p.rating || 0).toFixed(1)} • ETA ${p.avg_delivery_time_minutes}m • ${p.commission_percent}%`).join('\n');
-                            // Simple prompt — use the recommended one for now
-                            const chosen = partners[0];
-                            Alert.alert(
-                              lang === 'ar' ? 'تعيين شركة الشحن' : 'Assign Shipping',
-                              `${lang === 'ar' ? 'الموصى به:' : 'Recommended:'} ${chosen.company_name}\n\n${lang === 'ar' ? 'الخيارات المتاحة:' : 'Available options:'}\n${lines}`,
-                              [
-                                { text: lang === 'ar' ? 'إلغاء' : 'Cancel', style: 'cancel' },
-                                { text: lang === 'ar' ? `تعيين ${chosen.company_name}` : `Assign ${chosen.company_name}`, onPress: async () => {
-                                  try {
-                                    // Prompt for scheduled date/time (24h from now by default)
-                                    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
-                                    const defaultISO = tomorrow.toISOString().slice(0, 16);
-                                    let scheduled: string | undefined = undefined;
-                                    if (typeof window !== 'undefined' && window.prompt) {
-                                      const r = window.prompt(lang === 'ar' ? 'موعد التوصيل (YYYY-MM-DDTHH:mm)' : 'Scheduled at (YYYY-MM-DDTHH:mm)', defaultISO);
-                                      if (r) scheduled = r + ':00Z';
-                                    } else {
-                                      scheduled = defaultISO + ':00Z';
-                                    }
-                                    await api(`/admin/orders/${o.id}/dispatch`, { method: 'POST', body: { delivery_partner_id: chosen.id, scheduled_at: scheduled } });
-                                    Alert.alert('✓', lang === 'ar' ? 'تم إرسال عرض الشحن — في انتظار قبول الشركة' : 'Offer sent — awaiting partner acceptance');
-                                    reload();
-                                  } catch (e: any) { Alert.alert('Error', e.message); }
-                                }},
-                              ]
-                            );
+                            // Open the dispatch modal
+                            setDispatchOrder(o);
+                            setEligiblePartners(partners);
+                            setChosenPartnerId(r.recommended_partner_id || partners[0].id);
+                            const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
+                            setScheduledAt(tomorrow.toISOString().slice(0, 16));
+                            setDispatchNotes('');
                           } catch (e: any) { Alert.alert('Error', e.message); }
                         }}>
                           <Ionicons name="car" size={14} color={colors.primaryText} />
@@ -1122,6 +1109,104 @@ export default function Admin() {
           </View>
         </View>
       </Modal>
+
+      {/* ============ DISPATCH MODAL (Assign Shipping Company) ============ */}
+      <Modal visible={!!dispatchOrder} animationType="slide" transparent onRequestClose={() => setDispatchOrder(null)}>
+        <View style={styles.modalRoot}>
+          <View style={[styles.modalCard, { maxHeight: '92%' }]}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <Text style={styles.modalTitle}>🚚 {lang === 'ar' ? 'تعيين شركة شحن' : 'Assign Shipping Company'}</Text>
+              <TouchableOpacity onPress={() => setDispatchOrder(null)} style={styles.modalClose}>
+                <Ionicons name="close" size={22} color={colors.text} />
+              </TouchableOpacity>
+            </View>
+            <ScrollView showsVerticalScrollIndicator={false}>
+              {dispatchOrder && (
+                <>
+                  <View style={{ backgroundColor: colors.cardHi, padding: 12, borderRadius: radius.md, marginBottom: 14 }}>
+                    <Text style={{ color: colors.text, fontWeight: '900', fontSize: 13 }}>#{dispatchOrder.id?.slice(0, 8)} • ${dispatchOrder.total}</Text>
+                    <Text style={{ color: colors.textDim, fontSize: 11, marginTop: 2 }}>👤 {dispatchOrder.customer_name} • 📍 {dispatchOrder.city || '—'}, {dispatchOrder.country || '—'}</Text>
+                  </View>
+
+                  <Text style={styles.label}>{lang === 'ar' ? 'اختر شركة الشحن *' : 'Select Shipping Company *'}</Text>
+                  {eligiblePartners.map((p: any) => {
+                    const sel = chosenPartnerId === p.id;
+                    return (
+                      <TouchableOpacity key={p.id} testID={`partner-opt-${p.id}`} onPress={() => setChosenPartnerId(p.id)} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, marginBottom: 8, borderRadius: radius.md, backgroundColor: sel ? colors.primary + '22' : colors.card, borderWidth: 2, borderColor: sel ? colors.primary : colors.border }}>
+                        <View style={{ width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: sel ? colors.primary : colors.textDim, alignItems: 'center', justifyContent: 'center' }}>
+                          {sel ? <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: colors.primary }} /> : null}
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>{p.company_name}</Text>
+                          <Text style={{ color: colors.textDim, fontSize: 11, marginTop: 1 }}>
+                            ⭐ {(p.rating || 0).toFixed(1)} • ⏱ {p.avg_delivery_time_minutes}m • 💰 {p.commission_percent}% • 📍 {(p.coverage_cities || []).slice(0, 3).join(', ') || '—'}
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })}
+
+                  <Text style={styles.label}>{lang === 'ar' ? 'موعد التوصيل المقترح' : 'Proposed Delivery Date/Time'}</Text>
+                  <TextInput
+                    testID="dispatch-schedule"
+                    value={scheduledAt}
+                    onChangeText={setScheduledAt}
+                    placeholder="2026-06-25T14:30"
+                    placeholderTextColor={colors.textMuted}
+                    style={styles.input}
+                  />
+                  <Text style={{ color: colors.textDim, fontSize: 10, marginTop: 4, marginBottom: 8 }}>
+                    {lang === 'ar' ? 'الصيغة: YYYY-MM-DDTHH:mm (مثل 2026-06-25T14:30)' : 'Format: YYYY-MM-DDTHH:mm (e.g. 2026-06-25T14:30)'}
+                  </Text>
+
+                  <Text style={styles.label}>{lang === 'ar' ? 'ملاحظات (اختياري)' : 'Notes (optional)'}</Text>
+                  <TextInput
+                    testID="dispatch-notes"
+                    value={dispatchNotes}
+                    onChangeText={setDispatchNotes}
+                    placeholder={lang === 'ar' ? 'تعليمات خاصة للسائق...' : 'Special instructions for the driver...'}
+                    placeholderTextColor={colors.textMuted}
+                    multiline
+                    style={[styles.input, { minHeight: 70 }]}
+                  />
+
+                  <View style={{ backgroundColor: colors.accent + '15', borderColor: colors.accent + '55', borderWidth: 1, padding: 12, borderRadius: radius.md, marginTop: 14 }}>
+                    <Text style={{ color: colors.accent, fontSize: 11, fontWeight: '800' }}>
+                      ⚠️ {lang === 'ar' ? 'سيتم إرسال عرض الشحن للشركة المختارة. يجب على الشركة قبوله أو رفضه (مع ذكر السبب) قبل أن يصبح الطلب in_transit.' : 'A dispatch offer will be sent to the selected partner. They must accept or reject (with reason) before the order moves to in_transit.'}
+                    </Text>
+                  </View>
+                </>
+              )}
+            </ScrollView>
+            <TouchableOpacity
+              testID="submit-dispatch"
+              disabled={dispatchBusy || !chosenPartnerId}
+              style={[styles.saveBtn, { marginTop: 12, opacity: (!chosenPartnerId || dispatchBusy) ? 0.6 : 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }]}
+              onPress={async () => {
+                if (!dispatchOrder || !chosenPartnerId) return;
+                setDispatchBusy(true);
+                try {
+                  const scheduledISO = scheduledAt ? (scheduledAt.length === 16 ? scheduledAt + ':00Z' : scheduledAt) : undefined;
+                  await api(`/admin/orders/${dispatchOrder.id}/dispatch`, {
+                    method: 'POST',
+                    body: { delivery_partner_id: chosenPartnerId, scheduled_at: scheduledISO, notes: dispatchNotes || undefined },
+                  });
+                  Alert.alert('✓', lang === 'ar' ? 'تم إرسال عرض الشحن — في انتظار قبول الشركة' : 'Offer sent — awaiting partner acceptance');
+                  setDispatchOrder(null);
+                  setChosenPartnerId('');
+                  reload();
+                } catch (e: any) { Alert.alert('Error', e.message); }
+                setDispatchBusy(false);
+              }}
+            >
+              {dispatchBusy ? <ActivityIndicator color={colors.primaryText} /> : <Ionicons name="send" size={16} color={colors.primaryText} />}
+              <Text style={styles.saveBtnTxt}>
+                {dispatchBusy ? '...' : (lang === 'ar' ? 'إرسال عرض الشحن' : 'Send Dispatch Offer')}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -1239,6 +1324,8 @@ const styles = StyleSheet.create({
   modalBg: { flex: 1, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'center', padding: space.lg },
   modalCard: { backgroundColor: colors.card, borderRadius: radius.lg, padding: space.lg, maxHeight: '85%' },
   modalTitle: { color: colors.text, fontSize: 18, fontWeight: '900', textTransform: 'capitalize' },
+  modalRoot: { flex: 1, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'flex-end', padding: 14 },
+  modalClose: { width: 34, height: 34, borderRadius: 12, backgroundColor: colors.cardHi, alignItems: 'center', justifyContent: 'center' },
   roleChip: { paddingHorizontal: 12, paddingVertical: 7, backgroundColor: colors.bg, borderRadius: radius.full, borderWidth: 1, borderColor: colors.border },
   roleChipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
   roleChipTxt: { color: colors.text, fontSize: 11, fontWeight: '700' },
