@@ -2446,6 +2446,50 @@ class AdminDispatchBody(BaseModel):
     scheduled_at: Optional[str] = None  # ISO datetime "2026-06-25T14:30:00Z"
     notes: Optional[str] = None
 
+class AdminStatusChange(BaseModel):
+    status: Literal["pending", "preparing", "in_transit", "delivered", "cancelled"]
+    note: Optional[str] = None
+
+@api.post("/admin/orders/{oid}/status")
+async def admin_change_order_status(oid: str, data: AdminStatusChange, user = Depends(admin_only)):
+    """Admin manual override of order status (any phase)."""
+    order = await db.orders.find_one({"id": oid}, {"_id": 0})
+    if not order: raise HTTPException(404, "Order not found")
+    now = datetime.now(timezone.utc).isoformat()
+    update = {"status": data.status, "updated_at": now, "admin_status_note": data.note}
+    if data.status == "delivered":
+        update["delivered_at"] = now
+    await db.orders.update_one({"id": oid}, {"$set": update})
+    # Notify customer
+    await db.notifications.insert_one({
+        "id": str(uuid.uuid4()), "user_id": order.get("customer_id") or order.get("user_id"),
+        "type": "order", "title": f"Order status updated → {data.status}",
+        "body": data.note or f"Admin changed status to {data.status}",
+        "data": {"order_id": oid}, "read": False, "created_at": now,
+    })
+    return {"success": True, "status": data.status, "phase": normalize_status(data.status)}
+
+@api.post("/admin/orders/{oid}/cancel")
+async def admin_cancel_order(oid: str, user = Depends(admin_only)):
+    """Admin cancels an order (e.g., refund/dispute)."""
+    order = await db.orders.find_one({"id": oid}, {"_id": 0})
+    if not order: raise HTTPException(404, "Order not found")
+    now = datetime.now(timezone.utc).isoformat()
+    await db.orders.update_one({"id": oid}, {"$set": {
+        "status": "cancelled",
+        "cancelled_at": now,
+        "cancelled_by_admin": user["id"],
+        "updated_at": now,
+    }})
+    await db.notifications.insert_one({
+        "id": str(uuid.uuid4()), "user_id": order.get("customer_id") or order.get("user_id"),
+        "type": "order_cancelled",
+        "title": "❌ Order cancelled",
+        "body": f"Your order #{oid[:8]} has been cancelled by admin.",
+        "data": {"order_id": oid}, "read": False, "created_at": now,
+    })
+    return {"success": True, "status": "cancelled", "phase": "cancelled"}
+
 @api.post("/admin/orders/{oid}/dispatch")
 async def admin_dispatch_order(oid: str, data: AdminDispatchBody, user = Depends(admin_only)):
     """Admin proposes a shipping partner + date/time. Partner must accept or reject (with reason).

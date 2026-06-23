@@ -669,6 +669,54 @@ export default function Admin() {
                           <Text style={[styles.statusPillTxt, { color: '#D87B7B' }]}>↩️ {lang === 'ar' ? 'طلب استرجاع' : 'Return Requested'}</Text>
                         </View>
                       ) : null}
+                      {/* Admin action buttons: Cancel, Change Status, Dispatch */}
+                      <View style={[{ flexDirection: 'row', gap: 6, marginTop: 8, flexWrap: 'wrap' }]}>
+                        {/* Cancel order — any non-terminal status */}
+                        {!['cancelled', 'confirmed', 'delivered'].includes(ph) && (
+                          <TouchableOpacity testID={`cancel-${o.id}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#D87B7B', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }} onPress={() => {
+                            Alert.alert(
+                              lang === 'ar' ? 'إلغاء الطلب' : 'Cancel Order',
+                              lang === 'ar' ? `هل تريد إلغاء الطلب #${o.id.slice(0,8)}؟` : `Cancel order #${o.id.slice(0,8)}?`,
+                              [
+                                { text: lang === 'ar' ? 'لا' : 'No', style: 'cancel' },
+                                { text: lang === 'ar' ? 'نعم، ألغِ' : 'Yes, cancel', style: 'destructive', onPress: async () => {
+                                  try { await api(`/admin/orders/${o.id}/cancel`, { method: 'POST', body: {} }); Alert.alert('✓', lang === 'ar' ? 'تم الإلغاء' : 'Cancelled'); reload(); } catch (e: any) { Alert.alert('Error', e.message); }
+                                }}
+                              ]
+                            );
+                          }}>
+                            <Ionicons name="close-circle" size={13} color="#fff" />
+                            <Text style={{ color: '#fff', fontWeight: '800', fontSize: 11 }}>{lang === 'ar' ? 'إلغاء' : 'Cancel'}</Text>
+                          </TouchableOpacity>
+                        )}
+
+                        {/* Change status — manual override */}
+                        <TouchableOpacity testID={`status-${o.id}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: colors.accent, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }} onPress={() => {
+                          const phases = [
+                            { k: 'pending', l: lang === 'ar' ? 'قيد التنفيذ' : 'Pending' },
+                            { k: 'preparing', l: lang === 'ar' ? 'قيد الإعداد' : 'Preparing' },
+                            { k: 'in_transit', l: lang === 'ar' ? 'قيد التوصيل' : 'In Transit' },
+                            { k: 'delivered', l: lang === 'ar' ? 'تم التوصيل' : 'Delivered' },
+                          ];
+                          Alert.alert(
+                            lang === 'ar' ? 'تغيير حالة الطلب' : 'Change Order Status',
+                            lang === 'ar' ? `الحالة الحالية: ${ph}` : `Current: ${ph}`,
+                            [
+                              ...phases.filter(p => p.k !== ph).map(p => ({
+                                text: p.l,
+                                onPress: async () => {
+                                  try { await api(`/admin/orders/${o.id}/status`, { method: 'POST', body: { status: p.k } }); Alert.alert('✓', `→ ${p.l}`); reload(); } catch (e: any) { Alert.alert('Error', e.message); }
+                                }
+                              })),
+                              { text: lang === 'ar' ? 'إلغاء' : 'Cancel', style: 'cancel' }
+                            ]
+                          );
+                        }}>
+                          <Ionicons name="swap-vertical" size={13} color={colors.primaryText} />
+                          <Text style={{ color: colors.primaryText, fontWeight: '800', fontSize: 11 }}>{lang === 'ar' ? 'تغيير الحالة' : 'Change Status'}</Text>
+                        </TouchableOpacity>
+                      </View>
+
                       {/* Admin can dispatch when phase=preparing (vendor confirmed stock) */}
                       {ph === 'preparing' && !o.delivery_partner_id && (
                         <TouchableOpacity testID={`dispatch-${o.id}`} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, backgroundColor: colors.primary, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, marginTop: 8, alignSelf: 'flex-start' }} onPress={async () => {
