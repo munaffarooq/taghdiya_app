@@ -860,6 +860,26 @@ async def approve_product(pid: str, data: Optional[dict] = None, user = Depends(
             "read": False,
             "created_at": datetime.now(timezone.utc).isoformat(),
         })
+        # === Notify all followers of this vendor about the new product ===
+        try:
+            followers = await db.favorites.find({"target_type": "vendor", "target_id": v["id"]}, {"user_id": 1}).to_list(5000)
+            notif_docs = []
+            now_iso = datetime.now(timezone.utc).isoformat()
+            for f in followers:
+                notif_docs.append({
+                    "id": str(uuid.uuid4()),
+                    "user_id": f["user_id"],
+                    "type": "new_product_from_followed",
+                    "title": f"🆕 New from {v.get('name')}",
+                    "body": f"{p.get('name')} is now available — ${p.get('retail_price')}",
+                    "data": {"product_id": pid, "vendor_id": v["id"]},
+                    "read": False, "created_at": now_iso,
+                })
+            if notif_docs:
+                await db.notifications.insert_many(notif_docs)
+                logger.info(f"Notified {len(notif_docs)} followers of vendor {v['id']} about new product {pid}")
+        except Exception as e:
+            logger.error(f"Follower notify failed: {e}")
     return {"success": True}
 
 @api.post("/admin/products/{pid}/reject")
@@ -2601,18 +2621,35 @@ async def toggle_follow_vendor(vid: str, user = Depends(get_current_user)):
     return {"following": following, "follower_count": count}
 
 @api.get("/vendors/{vid}/stats")
-async def get_vendor_stats(vid: str):
-    """Public stats: follower count, rating, total products, view count."""
+async def get_vendor_stats(vid: str, request: Request = None):
+    """Public stats: follower count, rating, total products, view count.
+    If user is authenticated, also returns is_following.
+    """
     v = await db.vendors.find_one({"id": vid}, {"_id": 0})
     if not v: raise HTTPException(404, "Vendor not found")
     follower_count = await db.favorites.count_documents({"target_type": "vendor", "target_id": vid})
     product_count = await db.products.count_documents({"vendor_id": vid, "approval_status": "approved"})
+    is_following = False
+    # Best-effort detect current user from Bearer token (no auth required)
+    try:
+        if request is not None:
+            auth = request.headers.get("authorization") or request.headers.get("Authorization") or ""
+            if auth.startswith("Bearer "):
+                tok = auth.split(" ", 1)[1]
+                payload = jwt.decode(tok, os.environ.get("JWT_SECRET", "dev-secret"), algorithms=[os.environ.get("JWT_ALGORITHM", "HS256")])
+                uid = payload.get("user_id") or payload.get("sub")
+                if uid:
+                    existing = await db.favorites.find_one({"user_id": uid, "target_type": "vendor", "target_id": vid})
+                    is_following = bool(existing)
+    except Exception:
+        pass
     return {
         "follower_count": follower_count,
         "rating": float(v.get("rating") or 0),
         "review_count": int(v.get("review_count") or 0),
         "product_count": product_count,
         "views_count": int(v.get("views_count") or 0),
+        "is_following": is_following,
     }
 
 
