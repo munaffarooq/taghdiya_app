@@ -3951,7 +3951,13 @@ async def forgot_password(data: ForgotPasswordRequest, request: Request):
         "token": token, "expires_at": expires, "used": False,
         "created_at": datetime.now(timezone.utc).isoformat(),
     })
-    # Prefer explicit Origin/Referer header (frontend URL) — fallback to APP_URL env, then base_url.
+    # Resolution order for the public reset link host:
+    # 1) Origin header from frontend (most authoritative when not stripped)
+    # 2) Referer header
+    # 3) APP_URL env (explicit public URL — beats proxy headers because some ingresses
+    #    rewrite X-Forwarded-Host to an internal cluster hostname)
+    # 4) X-Forwarded-Host / X-Forwarded-Proto (when behind a reverse proxy without APP_URL set)
+    # 5) request.base_url (last resort)
     origin = (request.headers.get("origin") or "").strip().rstrip("/")
     if not origin:
         ref = (request.headers.get("referer") or "").strip()
@@ -3964,6 +3970,11 @@ async def forgot_password(data: ForgotPasswordRequest, request: Request):
                 origin = ""
     if not origin:
         origin = os.environ.get("APP_URL", "").strip().rstrip("/")
+    if not origin:
+        xfh = (request.headers.get("x-forwarded-host") or "").strip()
+        xfp = (request.headers.get("x-forwarded-proto") or "https").strip()
+        if xfh:
+            origin = f"{xfp}://{xfh}"
     if not origin:
         origin = str(request.base_url).rstrip("/").replace("/api", "")
     reset_link = f"{origin}/auth/reset-password?token={token}"
