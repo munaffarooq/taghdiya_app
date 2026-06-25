@@ -3931,6 +3931,105 @@ async def seed_data():
     return {"message": "Seeded successfully",
             "admin_email": "admin@tayyib.com", "admin_password": "Admin@2026"}
 
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+class ResetPasswordRequest(BaseModel):
+    token: str
+    new_password: str
+
+@api.post("/auth/forgot-password")
+async def forgot_password(data: ForgotPasswordRequest, request: Request):
+    """Send a password-reset link to the user's email. Tolerant: always 200."""
+    user = await db.users.find_one({"email": data.email.lower()}, {"_id": 0})
+    if not user:
+        return {"success": True, "message": "If the email exists, a reset link was sent."}
+    token = uuid.uuid4().hex + uuid.uuid4().hex
+    expires = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    await db.password_resets.insert_one({
+        "id": str(uuid.uuid4()), "user_id": user["id"], "email": user["email"],
+        "token": token, "expires_at": expires, "used": False,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    # Prefer explicit Origin/Referer header (frontend URL) — fallback to APP_URL env, then base_url.
+    origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    if not origin:
+        ref = (request.headers.get("referer") or "").strip()
+        if ref:
+            try:
+                from urllib.parse import urlparse
+                p = urlparse(ref)
+                origin = f"{p.scheme}://{p.netloc}"
+            except Exception:
+                origin = ""
+    if not origin:
+        origin = os.environ.get("APP_URL", "").strip().rstrip("/")
+    if not origin:
+        origin = str(request.base_url).rstrip("/").replace("/api", "")
+    reset_link = f"{origin}/auth/reset-password?token={token}"
+    # Try SMTP — fallback to logging
+    smtp_host = os.environ.get("SMTP_HOST", "").strip()
+    if smtp_host:
+        try:
+            import smtplib, ssl
+            from email.mime.text import MIMEText
+            from email.utils import formataddr
+            port = int(os.environ.get("SMTP_PORT", "587"))
+            from_addr = os.environ.get("SMTP_FROM", os.environ.get("SMTP_USER", ""))
+            from_name = os.environ.get("SMTP_FROM_NAME", "Tayyib Platform")
+            html = f"""<html><body style="font-family:Arial;background:#0d0f0e;color:#fff;padding:24px;">
+                <div style="max-width:520px;margin:0 auto;background:#1a1d1c;border:1px solid #2a2f2d;border-radius:14px;padding:32px;">
+                  <h2 style="color:#9FE870;margin:0 0 12px;">🔑 Password Reset</h2>
+                  <p style="color:#bbb;">Hello {user.get('full_name', '')},</p>
+                  <p style="color:#bbb;">Click the button below to reset your password (link expires in 1 hour):</p>
+                  <p style="text-align:center;margin:24px 0;"><a href="{reset_link}" style="background:#9FE870;color:#000;padding:14px 28px;text-decoration:none;border-radius:30px;font-weight:900;">Reset Password</a></p>
+                  <p style="color:#777;font-size:11px;">Or copy this link: {reset_link}</p>
+                  <p style="color:#777;font-size:11px;">If you didn't request this, ignore this email.</p>
+                </div></body></html>"""
+            msg = MIMEText(html, "html", "utf-8")
+            msg["Subject"] = "Reset your Tayyib password"
+            msg["From"] = formataddr((from_name, from_addr))
+            msg["To"] = user["email"]
+            ctx = ssl.create_default_context()
+            if port == 465:
+                s = smtplib.SMTP_SSL(smtp_host, port, context=ctx, timeout=15)
+            else:
+                s = smtplib.SMTP(smtp_host, port, timeout=15)
+                s.starttls(context=ctx)
+            sm_user = os.environ.get("SMTP_USER", ""); sm_pass = os.environ.get("SMTP_PASSWORD", "")
+            if sm_user and sm_pass: s.login(sm_user, sm_pass)
+            s.sendmail(from_addr, [user["email"]], msg.as_string())
+            s.quit()
+        except Exception as e:
+            logger.error(f"Password reset email failed: {e}")
+            logger.info(f"[FALLBACK] Reset link for {user['email']}: {reset_link}")
+    else:
+        logger.info(f"[NO SMTP] Reset link for {user['email']}: {reset_link}")
+    return {"success": True, "message": "Reset link sent.", "debug_link": reset_link if not smtp_host else None}
+
+@api.post("/auth/reset-password")
+async def reset_password(data: ResetPasswordRequest):
+    rec = await db.password_resets.find_one({"token": data.token, "used": False}, {"_id": 0})
+    if not rec:
+        raise HTTPException(400, "Invalid or already-used token")
+    try:
+        exp = datetime.fromisoformat(rec["expires_at"].replace("Z", "+00:00"))
+        if exp < datetime.now(timezone.utc):
+            raise HTTPException(400, "Token expired. Request a new one.")
+    except ValueError:
+        pass
+    if len(data.new_password) < 6:
+        raise HTTPException(400, "Password must be at least 6 characters")
+    hashed = hash_password(data.new_password)
+    await db.users.update_one({"id": rec["user_id"]}, {"$set": {
+        "password_hash": hashed,
+        "password_changed_at": datetime.now(timezone.utc).isoformat(),
+    }})
+    await db.password_resets.update_one({"token": data.token}, {"$set": {
+        "used": True, "used_at": datetime.now(timezone.utc).isoformat(),
+    }})
+    return {"success": True, "message": "Password reset successfully. You can now log in."}
+
 @api.get("/")
 async def root():
     return {"message": "Tayyib Platform API", "version": "2.0"}

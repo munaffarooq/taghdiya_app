@@ -48,6 +48,12 @@ export default function Login() {
             <Ionicons name="arrow-forward" size={18} color={colors.primaryText} />
           </TouchableOpacity>
 
+          <TouchableOpacity testID="go-forgot" onPress={() => router.push('/auth/forgot-password' as any)} style={{ marginTop: space.md, alignItems: 'center' }}>
+            <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 13 }}>
+              {isRTL ? 'نسيت كلمة المرور؟' : 'Forgot password?'}
+            </Text>
+          </TouchableOpacity>
+
           <TouchableOpacity testID="go-register" onPress={() => router.push('/auth/register')} style={{ marginTop: space.lg, alignItems: 'center' }}>
             <Text style={{ color: colors.textDim }}>{t('noAccount')} <Text style={{ color: colors.primary, fontWeight: '700' }}>{t('register')}</Text></Text>
           </TouchableOpacity>

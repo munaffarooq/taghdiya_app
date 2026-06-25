@@ -405,3 +405,62 @@ agent_communication:
     message: "NEW CRUD ENDPOINTS TEST — 29/33 PASS. CRITICAL BUG: PUT/DELETE /api/reviews/{rid} owner-path always returns 403 because server.py lines 1458 and 1467 check r.get('user_id') but reviews store the owner under 'author_id'."
   - agent: "testing"
     message: "FOCUSED RETEST after fixes — 38/38 PASS. ✅ Reviews owner-path fix verified: owner can now PUT (rating + comment persisted) and DELETE their own reviews; non-owner non-admin returns 403; admin path still works. ✅ NEW Delivery driver cancel feature works end-to-end: customer creates order → vendor accepts (auto-dispatch) → delivery claims → delivery cancels with reason → status='cancelled', cancel_reason persisted, cancelled_by_role='delivery', customer notification 'Order Cancelled' created. Different non-owner customer attempting cancel → 403; admin cancel on a separate order → 200. ✅ All regression endpoints pass: GET /platform/contact (public, 8 keys), PUT /admin/platform/contact, PUT/DELETE /admin/users/{uid}, PUT /admin/vendors/{vid}, PUT /admin/orders/{oid}/status, DELETE /admin/orders/{oid}, PUT /ads/{aid}, DELETE /ads/{aid} (then repeat → 404), DELETE /delivery/partners/{pid}. Note: AI Nutrition image-input fallback was NOT retested per instructions (still pending budget fix)."
+
+  - agent: "main"
+    message: "Iter 10 — Forgot Password / Password Reset flow COMPLETE. Backend (server.py): POST /api/auth/forgot-password (tolerant, always 200, uses Origin/Referer/APP_URL for reset link, sends HTML email via SMTP or falls back to returning debug_link), POST /api/auth/reset-password (validates token, 1h TTL, idempotent — used tokens rejected, password >= 6 chars). Frontend: NEW /app/frontend/app/auth/reset-password.tsx (reads ?token= from URL or window.location.search, two-field form with show/hide, success state with login redirect, invalid-token state with re-request CTA). UPDATED /app/frontend/app/auth/forgot-password.tsx (shows debug_link dev box when SMTP not configured for testing). UPDATED /app/frontend/app/auth/login.tsx (added 'Forgot password?' link). Local curl verification PASSED end-to-end: forgot → email/link → reset → login with new password OK; token reuse correctly rejected (400). Ready for full backend + frontend automation test."
+
+frontend_password_reset_task: |-
+  - task: "Forgot/Reset Password flow (UI)"
+    implemented: true
+    working: "NA"
+    file: "/app/frontend/app/auth/forgot-password.tsx, /app/frontend/app/auth/reset-password.tsx, /app/frontend/app/auth/login.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: true
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Created reset-password.tsx (reads token from query or window.location, two-field form, show/hide, success+invalid states), wired 'Forgot password?' link on login. Forgot screen shows debug_link in DEV when SMTP not configured."
+
+backend_password_reset_task: |-
+  - task: "Forgot/Reset Password endpoints"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: true
+    status_history:
+      - working: true
+        agent: "main"
+        comment: "POST /api/auth/forgot-password (tolerant always 200, SMTP fallback returns debug_link), POST /api/auth/reset-password (1h TTL, single-use). Local curl PASS for: success path, password updates, token-reuse-rejected, login with new password."
+
+
+  - agent: "testing"
+    message: "Iter 6 (testing) — Forgot/Reset Password flow VERIFIED END-TO-END. Backend pytest 9/9 PASS (/app/backend/tests/test_forgot_reset_password.py, JUnit at /app/test_reports/pytest/iteration_6_forgot_reset.xml). Frontend Playwright 7/7 PASS (F1-F7) on mobile viewport (390x844). T1 forgot returns success+debug_link with origin host; T2 unknown email returns 200 no leak; T3 reset → login w/ new pw → restore Customer@2026; T4 token reuse → 400; T5 short pw → 400 'at least 6 characters'; T6 garbage token → 400; T7 Origin host honored (verified against internal port). F1 go-forgot link nav; F2 success+dev-mode debug-reset-link box; F3 navigates to reset form; F4 'Passwords do not match'; F5 'at least 6 characters'; F6 reset success + goto-login; F7 invalid-link view + goto-forgot. Customer password RESTORED to Customer@2026 (final login verified 200). NEW FINDING (medium, prod-impacting): the Kubernetes ingress at https://approval-gateway.preview.emergentagent.com STRIPS both Origin and Referer request headers, so when SMTP is enabled in production the email link will fall through to base_url and point to the internal cluster host (https://approval-gateway.cluster-10.preview.emergentcf.cloud/...) which end-users cannot reach. Recommended fix: backend should read X-Forwarded-Host / X-Forwarded-Proto, OR set APP_URL env var to the public preview URL as a stable fallback. The dev-mode in-app button is unaffected (it strips pathname+search). See /app/test_reports/iteration_6.json for full report."
+
+frontend_password_reset_task_iter6: |-
+  - task: "Forgot/Reset Password flow (UI) — verified iter 6"
+    implemented: true
+    working: true
+    file: "/app/frontend/app/auth/forgot-password.tsx, /app/frontend/app/auth/reset-password.tsx, /app/frontend/app/auth/login.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: "F1-F7 all PASS on mobile viewport via Playwright. go-forgot, forgot-email/forgot-submit/back-to-login, debug-reset-link, reset-pw/reset-pw2/reset-submit, goto-login, goto-forgot all wire up correctly. Customer pw restored to Customer@2026 after F6."
+
+backend_password_reset_task_iter6: |-
+  - task: "Forgot/Reset Password endpoints — verified iter 6"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py:3934-4035, /app/backend/tests/test_forgot_reset_password.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: "T1-T7 all PASS (9/9 pytest). Found medium-priority issue: kube ingress strips Origin/Referer so SMTP emails in prod will leak internal cluster URL. Recommend X-Forwarded-Host support or APP_URL env fallback."
