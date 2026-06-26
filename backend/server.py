@@ -2638,11 +2638,12 @@ async def partner_decide_offer(offer_id: str, data: PartnerDecision, user = Depe
         return {"success": True, "status": "accepted", "phase": "in_transit"}
     else:
         # Reject — admin must pick another partner
-        if not data.reason:
+        reason_clean = (data.reason or "").strip()
+        if not reason_clean:
             raise HTTPException(400, "Rejection reason is required")
         await db.dispatch_offers.update_one({"id": offer_id}, {"$set": {
             "status": "rejected", "decided_at": now, "decided_by": user["id"],
-            "reject_reason": data.reason,
+            "reject_reason": reason_clean,
         }})
         await db.orders.update_one({"id": oid}, {"$set": {
             "pending_dispatch_offer_id": None,
@@ -2651,7 +2652,7 @@ async def partner_decide_offer(offer_id: str, data: PartnerDecision, user = Depe
             "last_dispatch_rejection": {
                 "partner_id": offer["partner_id"],
                 "partner_name": offer.get("partner_name"),
-                "reason": data.reason,
+                "reason": reason_clean,
                 "rejected_at": now,
             },
             "updated_at": now,
@@ -2663,11 +2664,11 @@ async def partner_decide_offer(offer_id: str, data: PartnerDecision, user = Depe
                 "id": str(uuid.uuid4()), "user_id": adm["id"],
                 "type": "partner_rejected_offer",
                 "title": "⚠️ Partner rejected delivery offer",
-                "body": f"{offer.get('partner_name')} rejected #{oid[:8]}. Reason: {data.reason}. Please reassign.",
-                "data": {"order_id": oid, "offer_id": offer_id, "reason": data.reason},
+                "body": f"{offer.get('partner_name')} rejected #{oid[:8]}. Reason: {reason_clean}. Please reassign.",
+                "data": {"order_id": oid, "offer_id": offer_id, "reason": reason_clean},
                 "read": False, "created_at": now,
             })
-        return {"success": True, "status": "rejected", "reason": data.reason}
+        return {"success": True, "status": "rejected", "reason": reason_clean}
 
 # ============ VENDOR FOLLOWERS + RATINGS (#1 social) ============
 @api.post("/vendors/{vid}/follow")
