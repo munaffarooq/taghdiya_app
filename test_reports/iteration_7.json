@@ -1,0 +1,46 @@
+{
+  "summary": "Iteration 7 — Delivery Partner Dispatch Offers screen + backend. Pre-reqs (partner, customer order, vendor-accept, admin-dispatch) executed via API. Backend B1–B7: 7/7 PASS via pytest. Frontend F1–F7: 7/7 PASS via Playwright on mobile viewport (390x844). Created `test_dispatch_offers.py` (regression-ready). No bugs found in this iteration; UI testIDs all present and functional. Arabic + RTL rendering verified (title `🚚 عروض التوصيل`, buttons `قبول`/`رفض`). Customer accessing /delivery/offers is redirected away (to /) — no data leak.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_matrix": {
+    "B1_pending_with_order_summary": "PASS — offer returned with order_summary (id, customer_name, delivery_address, total, items_count, vendor_name)",
+    "B2_status_all": "PASS — returns pending + history",
+    "B3_reject_no_reason_400": "PASS — 400 'Rejection reason is required'",
+    "B4_reject_with_reason": "PASS — status=rejected, last_dispatch_rejection.reason set, pending_dispatch_offer_id cleared, admin notification partner_rejected_offer created",
+    "B5_accept_in_transit": "PASS — order.status=in_transit, dispatched_at set, customer 'Out for delivery' notification created",
+    "B6_redecide_already_processed": "PASS — 400 'Already processed'",
+    "B7_customer_403": "PASS — 403 Delivery only",
+    "F1_offers_btn_and_nav": "PASS — orange offers-btn visible on /delivery-dashboard, navigates to /delivery/offers, header '🚚 Dispatch Offers' rendered",
+    "F2_pending_card": "PASS — pending card with vendor/customer/address/items/total + accept-{id} & reject-{id} buttons; tab text 'Pending (1)'",
+    "F3_reject_flow": "PASS — 5 reason chips (reason-chip-0..4), short reason (<3) blocked (modal stays open), chip click fills input, valid submit closes modal and moves offer to history tab",
+    "F4_accept_flow": "PASS — fresh pending offer rendered after refresh-btn; accept opens confirm-accept modal; confirming moves offer to History tab as accepted",
+    "F5_refresh": "PASS — refresh-btn re-fetches without errors",
+    "F6_arabic_rtl": "PASS — title '🚚 عروض التوصيل', accept 'قبول', reject 'رفض' visible; layout is RTL",
+    "F7_customer_blocked": "PASS — customer visiting /delivery/offers is redirected away to '/'; no accept/reject buttons rendered, no data leak"
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_dispatch_offers.py",
+    "/app/test_reports/pytest/iteration_7_dispatch_offers.xml"
+  ],
+  "action_items": [
+    "None — feature is working end-to-end. (Optional polish) Consider showing a friendly 'Permission denied / Delivery only' screen when a non-delivery role lands on /delivery/offers instead of silent redirect to '/'. Currently useAuthGuard redirects which is acceptable but UX could be clearer."
+  ],
+  "critical_code_review_comments": [
+    "server.py /delivery/offers correctly excludes _id and enriches with order_summary; uses partner lookup by email which assumes 1:1 between delivery user email and partner.email — documented and verified.",
+    "POST /delivery/offers/{id}/decide validates 'Already processed' before flipping status and atomically updates order doc — good.",
+    "Frontend offers.tsx (492 lines) is within size limits; useEffect deps include guard.ready/user/load — correct. Reject reason min-length check (>=3) is enforced client-side AND backend rejects empty strings (truthiness of data.reason). Note: backend accepts whitespace-only strings as 'reason'; frontend trims before sending, so practically safe. Consider tightening backend: `if not (data.reason or '').strip(): raise 400` — non-blocking minor."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_dispatch_offers.py (new)"
+  ],
+  "success_rate": {"backend": "100% (7/7)", "frontend": "100% (7/7)"},
+  "seed_data_creation": "Created TEST_Tayyib Express partner (email=delivery@tayyib.com, coverage=Dubai,Riyadh, commission=15%). Created multiple test orders by customer@tayyib.com on first active product. Created 4 dispatch offers (1 rejected via UI, 1 accepted via UI, 1 accepted via API in B5, 1 pending AR-test). These can remain.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Use /api/delivery/partners to check the existing TEST partner; new dispatch offers can be created via POST /api/admin/orders/{oid}/dispatch. Frontend login URL is /auth/login (not /auth). Lang toggle persists via localStorage 'lang'='ar'|'en'. Customer hitting /delivery/offers redirects to '/' (useAuthGuard)."
+}

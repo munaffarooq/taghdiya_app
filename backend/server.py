@@ -2548,8 +2548,8 @@ class PartnerDecision(BaseModel):
     reason: Optional[str] = None
 
 @api.get("/delivery/offers")
-async def list_my_offers(user = Depends(get_current_user)):
-    """Delivery partner sees their pending offers."""
+async def list_my_offers(user = Depends(get_current_user), status: Optional[str] = "pending"):
+    """Delivery partner sees their offers (default: pending). Enriches each offer with order info."""
     if user["role"] not in ["delivery", "admin"]:
         raise HTTPException(403, "Delivery only")
     # Find partner record(s) linked to this user
@@ -2557,9 +2557,35 @@ async def list_my_offers(user = Depends(get_current_user)):
     pids = [p["id"] for p in partners]
     if not pids and user["role"] != "admin":
         return []
-    q: dict = {"status": "pending"}
+    q: dict = {}
+    if status and status != "all":
+        # Allow comma-separated, e.g. ?status=pending,accepted
+        statuses = [s.strip() for s in status.split(",") if s.strip()]
+        q["status"] = {"$in": statuses} if len(statuses) > 1 else statuses[0]
     if pids: q["partner_id"] = {"$in": pids}
-    offers = await db.dispatch_offers.find(q, {"_id": 0}).sort("sent_at", -1).to_list(50)
+    offers = await db.dispatch_offers.find(q, {"_id": 0}).sort("sent_at", -1).to_list(100)
+    # Enrich with order details so the partner can decide
+    order_ids = list({o["order_id"] for o in offers if o.get("order_id")})
+    orders_by_id: dict = {}
+    if order_ids:
+        async for od in db.orders.find({"id": {"$in": order_ids}}, {"_id": 0}):
+            orders_by_id[od["id"]] = od
+    for o in offers:
+        od = orders_by_id.get(o.get("order_id")) or {}
+        o["order_summary"] = {
+            "id": od.get("id"),
+            "customer_name": od.get("customer_name"),
+            "phone": od.get("phone"),
+            "delivery_address": od.get("delivery_address"),
+            "city": od.get("city"),
+            "country": od.get("country"),
+            "total": od.get("total"),
+            "payment_method": od.get("payment_method"),
+            "items_count": len(od.get("items") or []),
+            "vendor_name": od.get("vendor_name"),
+            "notes": od.get("notes"),
+            "status": od.get("status"),
+        } if od else None
     return offers
 
 @api.post("/delivery/offers/{offer_id}/decide")

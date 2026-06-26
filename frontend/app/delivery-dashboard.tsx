@@ -65,9 +65,14 @@ export default function DeliveryDashboard() {
       <View style={[styles.header, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
         <TouchableOpacity testID="back-btn" onPress={() => router.back()} style={styles.iconBtn}><Ionicons name={isRTL ? 'chevron-forward' : 'chevron-back'} size={22} color={colors.text} /></TouchableOpacity>
         <Text style={styles.title}>{t('deliveryDashboard')}</Text>
-        <TouchableOpacity testID="earnings-btn" onPress={() => router.push('/delivery/earnings')} style={[styles.iconBtn, { backgroundColor: colors.primary }]}>
-          <Ionicons name="wallet" size={18} color={colors.bg} />
-        </TouchableOpacity>
+        <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', gap: 8 }}>
+          <TouchableOpacity testID="offers-btn" onPress={() => router.push('/delivery/offers' as any)} style={[styles.iconBtn, { backgroundColor: '#f59e0b' }]}>
+            <Ionicons name="paper-plane" size={18} color={colors.bg} />
+          </TouchableOpacity>
+          <TouchableOpacity testID="earnings-btn" onPress={() => router.push('/delivery/earnings')} style={[styles.iconBtn, { backgroundColor: colors.primary }]}>
+            <Ionicons name="wallet" size={18} color={colors.bg} />
+          </TouchableOpacity>
+        </View>
       </View>
 
       <View style={[styles.tabs, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
