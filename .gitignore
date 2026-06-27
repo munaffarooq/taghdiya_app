@@ -86,3 +86,9 @@ htmlcov/
 
 # ============ MongoDB local data ============
 data/db/
+.env.*
+*.env
+credentials.json
+*.pem
+*.key
+.credentials
