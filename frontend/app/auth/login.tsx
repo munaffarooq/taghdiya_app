@@ -18,13 +18,11 @@ export default function Login() {
   const submit = async () => {
     setLoading(true);
     try {
-      const u = await login(email, password);
-      const role = (u && u.role) || '';
-      // Admin / Delivery → their dashboards
-      // Vendor / Customer / others → Public Page (marketplace)
-      if (role === 'admin') router.replace('/admin');
-      else if (role === 'delivery') router.replace('/delivery-dashboard');
-      else router.replace('/marketplace');
+      await login(email, password);
+      // ✅ Per product owner: redirect EVERY role (customer, vendor, delivery, admin)
+      // to the Public Page (/) after login. They can navigate to their dashboards
+      // from the role-specific pinned cards on the homepage.
+      router.replace('/' as any);
     }
     catch (e: any) { Alert.alert('Error', e.message); }
     setLoading(false);

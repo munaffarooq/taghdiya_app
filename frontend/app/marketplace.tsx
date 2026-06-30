@@ -5,6 +5,7 @@ import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useI18n } from '../src/i18n';
 import { useAuth } from '../src/auth';
+import { useResponsive } from '../src/responsive';
 import { colors, radius, space } from '../src/theme';
 import AppHeader from '../components/AppHeader';
 
@@ -37,6 +38,11 @@ export default function Marketplace() {
   const [vendorMap, setVendorMap] = useState<Record<string, any>>({});
   const [loading, setLoading] = useState(true);
   const [userCity, setUserCity] = useState<string>('');
+
+  // Responsive product grid: 1 col on mobile (sm/md), 2 cols on tablet/desktop (lg+).
+  // Matches user's spec: col-sm-12 col-md-12 col-lg-6
+  const r = useResponsive();
+  const productCardWidth: any = r.isDesktop || r.isTablet ? '48%' : '100%';
 
   // Auto-detect user city via IP (once on mount)
   useEffect(() => {
@@ -162,7 +168,7 @@ export default function Marketplace() {
                   {filteredProducts.map((p: any) => {
                     const v = vendorMap[p.vendor_id];
                     return (
-                      <TouchableOpacity key={p.id} testID={`prod-${p.id}`} style={styles.prodCard}
+                      <TouchableOpacity key={p.id} testID={`prod-${p.id}`} style={[styles.prodCard, { width: productCardWidth }]}
                         onPress={() => router.push(`/product/${p.id}`)}>
                         {p.image_url ? (
                           <Image source={{ uri: p.image_url }} style={styles.prodImg} />
@@ -269,8 +275,8 @@ const styles = StyleSheet.create({
   empty: { color: colors.textDim, textAlign: 'center', padding: 40 },
 
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  prodCard: { width: '48%', backgroundColor: colors.card, borderRadius: radius.md, overflow: 'hidden', borderWidth: 1, borderColor: colors.border },
-  prodImg: { width: '100%', height: 130, backgroundColor: colors.cardHi },
+  prodCard: { backgroundColor: colors.card, borderRadius: radius.md, overflow: 'hidden', borderWidth: 1, borderColor: colors.border },
+  prodImg: { width: '100%', height: 160, backgroundColor: colors.cardHi },
   prodName: { color: colors.text, fontSize: 13, fontWeight: '800', minHeight: 32 },
   prodMeta: { color: colors.textDim, fontSize: 10, fontWeight: '600' },
   prodPrice: { color: colors.primary, fontSize: 15, fontWeight: '900', marginTop: 4 },
