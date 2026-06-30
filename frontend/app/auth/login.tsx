@@ -20,9 +20,9 @@ export default function Login() {
     try {
       await login(email, password);
       // ✅ Per product owner: redirect EVERY role (customer, vendor, delivery, admin)
-      // to the Public Page (/) after login. They can navigate to their dashboards
-      // from the role-specific pinned cards on the homepage.
-      router.replace('/' as any);
+      // to the public marketplace page after login. They can navigate to their
+      // dashboards from the role-specific cards on the homepage.
+      router.replace('/marketplace' as any);
     }
     catch (e: any) { Alert.alert('Error', e.message); }
     setLoading(false);

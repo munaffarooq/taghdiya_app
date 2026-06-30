@@ -90,10 +90,10 @@ export default function Register() {
           isRTL ? 'تم التسجيل بنجاح!' : 'Registration Successful!',
           isRTL ? 'تم إرسال طلبك إلى الأدمن للمراجعة. ستصلك إشعار عند الموافقة.'
                 : 'Your application has been sent for admin review. You will receive a notification once approved.',
-          [{ text: 'OK', onPress: () => router.replace('/') }]
+          [{ text: 'OK', onPress: () => router.replace('/marketplace' as any) }]
         );
       } else {
-        router.replace('/');
+        router.replace('/marketplace' as any);
       }
     } catch (e: any) {
       const errMsg = String(e?.message || e || '');

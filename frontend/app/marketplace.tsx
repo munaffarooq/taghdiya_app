@@ -138,9 +138,9 @@ export default function Marketplace() {
         </View>
       ) : null}
 
-      {/* Category chips */}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, maxHeight: 56 }}
-        contentContainerStyle={{ paddingHorizontal: space.lg, gap: 8, paddingVertical: 8 }}>
+      {/* Category chips — fixed row of 64px with internal vertical padding for breathing room */}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, flexShrink: 0, height: 64 }}
+        contentContainerStyle={{ paddingHorizontal: space.lg, gap: 8, paddingVertical: 12, alignItems: 'center' }}>
         {CATS.map((c) => (
           <TouchableOpacity key={c.k || 'all'} testID={`cat-${c.k || 'all'}`}
             style={[styles.chip, cat === c.k && styles.chipActive]} onPress={() => setCat(c.k)}>
