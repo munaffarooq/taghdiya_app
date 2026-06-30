@@ -1,0 +1,93 @@
+{
+  "summary": "Bug-fix verification for PUT /api/products/{pid} partial-update (admin/vendor edit). Backend: 10/10 B-tests PASS (B1 image-only update persists, B2 string->numeric coercion, B3 legacy 'calories' field mapping, B4 empty body -> 400, B5 vendor_id whitelist enforcement, B6 multi-field update, B7 vendor edit -> approval_status='pending' + admin notification, B8 customer 403, B9 non-existent 404, B10 regression for previously-422 admin UI shape). No 422 errors observed in backend logs after fix. Frontend UI: admin login -> /admin (note: login redirect lands on /marketplace not /admin, manual nav needed) -> Products tab -> edit modal opens correctly; F3 (Name+Retail Price) and F4 (Calories=250) both PERSIST via UI (verified via re-open modal and GET /api/products). F2 (Image-URL-only change via UI) - re-open of modal showed OLD image_url; this could be a Playwright .fill() artifact since backend B1 conclusively proves image_url single-field update works, but please verify manually. ADDITIONAL BUG FOUND: admin edit modal does NOT pre-populate the Calories field (uses editItem.calories but backend stores calories_per_100g), so any save where user doesn't touch the field overwrites calories_per_100g to 0.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {
+        "component": "admin.tsx edit product modal — Calories field",
+        "issue": "Field reads/writes editItem.calories but the backend product object uses calories_per_100g. When opening edit modal for an existing product the Calories input is BLANK even when product has a calories value. On save, the handler sends `calories_per_100g: parseFloat(editItem.calories) || 0` which silently OVERWRITES the existing calories_per_100g to 0 whenever the admin edits any other field without re-typing calories. Reference: /app/frontend/app/admin.tsx:1053 (Field reads editItem.calories) and :158 (save sends calories_per_100g from editItem.calories). Fix: in openEdit() map item.calories_per_100g -> editItem.calories (or change the Field to use editItem.calories_per_100g directly).",
+        "testID": "(none — Field has no testID)",
+        "priority": "HIGH"
+      },
+      {
+        "component": "Login redirect for admin role",
+        "issue": "Logging in as admin@tayyib.com lands on /marketplace instead of /admin (test_credentials.md says admin should go to /admin). Had to manually navigate to /admin during UI test.",
+        "testID": "n/a",
+        "priority": "MEDIUM"
+      },
+      {
+        "component": "Edit pencil buttons in admin product list",
+        "issue": "Pencil/trash edit icons have no testID and the touchable wrapper is not exposed via [role=button]. Had to click by absolute coordinates. Adding testID=`edit-product-${id}` / `delete-product-${id}` would make tests robust.",
+        "testID": "(missing)",
+        "priority": "MEDIUM"
+      },
+      {
+        "component": "React Native Web warning",
+        "issue": "Console error spam: 'Unexpected text node: . A text node cannot be a child of a <View>.' fires on every modal open / save. Indicates raw whitespace/text outside <Text> somewhere in admin.tsx (likely a stray space inside a <View>).",
+        "testID": "n/a",
+        "priority": "LOW"
+      }
+    ],
+    "integration_issues": [
+      {
+        "flow": "F2 Image-URL-only edit via admin modal",
+        "issue": "Playwright re-open after .fill() + Save showed the OLD image_url. Backend B1 proves image_url single-field PUT works (200, persisted). Most likely a Playwright/React-Native-Web .fill() event-propagation artifact rather than a real product bug, but recommend manual smoke test by main agent to confirm.",
+        "affected_testIDs": []
+      }
+    ],
+    "design_issues": [
+      {
+        "screen": "/admin -> Products tab cards",
+        "issues": [
+          "Product card shows ' kcal' with an empty number when calories_per_100g is 0 / missing — display should hide the kcal line or show '— kcal'."
+        ]
+      }
+    ],
+    "react_native_issues": [
+      {
+        "component": "Multiple",
+        "issue": "Deprecated shadow* style props used app-wide (console warns 'shadow* style props are deprecated. Use boxShadow.'). Reference: many screens."
+      },
+      {
+        "component": "Image components",
+        "issue": "Deprecated style.resizeMode usage (console warns 'Image: style.resizeMode is deprecated. Please use props.resizeMode.')."
+      },
+      {
+        "component": "pointerEvents",
+        "issue": "Deprecated props.pointerEvents — should use style.pointerEvents."
+      }
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_product_partial_update.py",
+    "/app/test_reports/pytest/iteration_8_product_update.xml"
+  ],
+  "action_items": [
+    "[HIGH] Fix admin.tsx Calories field to bind to calories_per_100g — currently a save with untouched Calories field zeros out the persisted value. Suggest in openEdit map calories_per_100g->calories OR change Field to value={editItem.calories_per_100g} and onChange={(v)=>setEditItem({...editItem, calories_per_100g:v})}, then update save payload accordingly.",
+    "[MED] Admin login redirect: should land on /admin per test_credentials.md, currently lands on /marketplace.",
+    "[MED] Add testID=`edit-product-${id}`/`delete-product-${id}` to edit/delete touchables on product cards (admin + vendor dashboards).",
+    "[LOW] Hide ' kcal' line when calories_per_100g is missing/0 on admin product cards.",
+    "[LOW] Track down the 'Unexpected text node: . A text node cannot be a child of a <View>' warning — stray whitespace inside a <View> in admin.tsx.",
+    "[LOW] Migrate deprecated style props (shadow*, resizeMode, pointerEvents) to current RN/Expo equivalents."
+  ],
+  "critical_code_review_comments": [
+    "server.py update_product (lines 739-795): partial-update implementation is solid — whitelist, numeric coercion, legacy field alias, vendor approval workflow all correct.",
+    "Admin edit modal in admin.tsx still has the data-shape mismatch bug for `calories` <-> `calories_per_100g` (see ui_bugs). The same class of bug as the one just fixed — please address symmetrically.",
+    "admin.tsx is 1397 lines — consider splitting (>700 line guideline)."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_product_partial_update.py (new)"
+  ],
+  "success_rate": {
+    "backend": "100% (10/10)",
+    "frontend": "75% (F1 PASS, F2 INCONCLUSIVE, F3 PASS, F4 PASS, F5 PASS — no 422s in logs)"
+  },
+  "seed_data_creation": "None new. Modified product 5ffbacb8 (Olive Oil) name during tests then restored to 'New name TEST'/$28/original-image-url. calories_per_100g currently 250 on that product (was overwritten during F4) — please re-seed if needed.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Test file /app/backend/tests/test_product_partial_update.py covers B1-B10 and runs in ~3s — re-run after any change to update_product or admin.tsx PUT payload. Frontend test depended on clicking SVG pencils by coordinates (1184,230 for first product on a 1280x900 viewport) because no testIDs. Once testIDs are added, switch to [data-testid=\"edit-product-{id}\"] selectors. The B-test fixture also auto-restores the first product's mutable fields on module exit (best-effort).",
+  "rca_of_issue": "Original bug RCA: PUT /api/products/{pid} was bound to ProductCreate Pydantic model which made vendor_id and retail_price required, so the admin's partial-edit payload (no vendor_id) was rejected with 422. Frontend silently ignored the 422 and closed the modal -> user perception of 'changes not saved'. Compounding issue: the admin payload was also missing image_url (so even when the request shape was valid, image edits couldn't persist) and was sending the wrong field name `calories`. Fix replaced the Pydantic model with `data: dict = Body(...)` + a whitelist + numeric coercion + legacy-field alias on the backend, and added image_url/category/calories_per_100g to the frontend payload. Verified via 10 backend pytest cases (all pass) and via UI flow for name/price/calories saves. Image-only save via UI awaits manual confirmation due to Playwright .fill() ambiguity. Newly discovered: Calories form Field still reads editItem.calories rather than editItem.calories_per_100g — same root-cause class as original bug — needs symmetric fix in admin.tsx."
+}

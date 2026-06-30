@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, status, Request
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, status, Request, Body
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
@@ -737,14 +737,42 @@ async def create_product(data: ProductCreate, user = Depends(get_current_user)):
     return p.dict()
 
 @api.put("/products/{pid}")
-async def update_product(pid: str, data: ProductCreate, user = Depends(get_current_user)):
+async def update_product(pid: str, data: dict = Body(...), user = Depends(get_current_user)):
+    """Partial product update. Accepts any subset of editable fields so admins / vendors
+    don't have to re-supply the entire product. This fixes the bug where editing an
+    image or a single field was rejected by Pydantic because vendor_id wasn't sent."""
     p = await db.products.find_one({"id": pid})
     if not p: raise HTTPException(404, "Not found")
     vendor = await db.vendors.find_one({"id": p["vendor_id"]})
     if user["role"] != "admin" and vendor["owner_id"] != user["id"]:
         raise HTTPException(403, "Not yours")
-    update_data = data.dict()
-    # If vendor edits an already-approved product, send it back to pending
+    # Whitelist of editable fields (no vendor_id, no id, no approval fields)
+    allowed = {
+        "name", "name_ar", "description", "description_ar",
+        "image_url", "video_url", "gallery",
+        "retail_price", "wholesale_price", "wholesale_min_qty", "stock",
+        "calories_per_100g", "protein_g", "carbs_g", "fat_g",
+        "quality_grade", "category", "ingredients",
+    }
+    raw = data or {}
+    # Map legacy field name "calories" (used by older clients / admin UI) → "calories_per_100g"
+    if "calories" in raw and "calories_per_100g" not in raw:
+        raw["calories_per_100g"] = raw.pop("calories")
+    update_data = {k: v for k, v in raw.items() if k in allowed}
+    if not update_data:
+        raise HTTPException(400, "No updatable fields provided")
+    # Numeric coercion — tolerate string inputs from forms
+    for k in ("retail_price", "wholesale_price", "calories_per_100g", "protein_g", "carbs_g", "fat_g"):
+        if k in update_data and update_data[k] is not None and update_data[k] != "":
+            try: update_data[k] = float(update_data[k])
+            except (TypeError, ValueError): update_data.pop(k, None)
+    for k in ("stock", "wholesale_min_qty", "quality_grade"):
+        if k in update_data and update_data[k] is not None and update_data[k] != "":
+            try: update_data[k] = int(update_data[k])
+            except (TypeError, ValueError): update_data.pop(k, None)
+    update_data["updated_at"] = datetime.now(timezone.utc).isoformat()
+
+    # Vendor-edited product → mark pending for re-approval (admin edits don't trigger this)
     if user["role"] != "admin":
         update_data.update({
             "approval_status": "pending",
@@ -752,14 +780,13 @@ async def update_product(pid: str, data: ProductCreate, user = Depends(get_curre
             "approved_at": None,
             "approved_by": None,
         })
-        # Notify admins
         admins = await db.users.find({"role": "admin"}).to_list(50)
         for adm in admins:
             await db.notifications.insert_one({
                 "id": str(uuid.uuid4()), "user_id": adm["id"],
                 "type": "product_pending_approval",
                 "title": "Product edit pending approval",
-                "body": f"{data.name} (vendor: {vendor.get('name')}) edited and awaiting re-approval.",
+                "body": f"{update_data.get('name', p.get('name'))} (vendor: {vendor.get('name')}) edited and awaiting re-approval.",
                 "data": {"product_id": pid, "vendor_id": vendor["id"]},
                 "read": False,
                 "created_at": datetime.now(timezone.utc).isoformat(),

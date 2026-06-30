@@ -137,19 +137,25 @@ export default function Admin() {
             vendor_id: editItem.vendor_id, name: editItem.name, name_ar: editItem.name_ar || '',
             description: editItem.description || '', retail_price: parseFloat(editItem.retail_price) || 0,
             wholesale_price: parseFloat(editItem.wholesale_price) || 0,
-            stock: parseInt(editItem.stock) || 100, calories: parseFloat(editItem.calories) || 0,
+            stock: parseInt(editItem.stock) || 100,
+            calories_per_100g: parseFloat(editItem.calories) || 0,
             quality_grade: parseInt(editItem.quality_grade) || 5, category: editItem.category || 'other',
             image_url: editItem.image_url || ''
           }});
         } else {
+          // Partial update — send only editable fields (backend now accepts partial dict).
+          // CRITICAL: include image_url, category, and use the correct field name `calories_per_100g`.
           await api(`/products/${editItem.id}`, { method: 'PUT', body: {
-            name: editItem.name, name_ar: editItem.name_ar,
+            name: editItem.name,
+            name_ar: editItem.name_ar,
+            description: editItem.description || '',
+            image_url: editItem.image_url || '',
+            category: editItem.category || '',
             retail_price: parseFloat(editItem.retail_price) || 0,
             wholesale_price: parseFloat(editItem.wholesale_price) || 0,
             stock: parseInt(editItem.stock) || 0,
             quality_grade: parseInt(editItem.quality_grade) || 5,
-            calories: parseFloat(editItem.calories) || 0,
-            description: editItem.description || '',
+            calories_per_100g: parseFloat(editItem.calories) || 0,
           }});
         }
       } else if (tab === 'orders') {
