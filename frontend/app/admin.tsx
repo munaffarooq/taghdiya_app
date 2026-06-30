@@ -1050,7 +1050,7 @@ export default function Admin() {
                   <Field label="Retail Price $" value={String(editItem.retail_price || '')} onChange={(v: string) => setEditItem({ ...editItem, retail_price: v })} kb="numeric" />
                   <Field label="Wholesale Price $" value={String(editItem.wholesale_price || '')} onChange={(v: string) => setEditItem({ ...editItem, wholesale_price: v })} kb="numeric" />
                   <Field label="Stock" value={String(editItem.stock || '')} onChange={(v: string) => setEditItem({ ...editItem, stock: v })} kb="numeric" />
-                  <Field label="Calories" value={String(editItem.calories || '')} onChange={(v: string) => setEditItem({ ...editItem, calories: v })} kb="numeric" />
+                  <Field label="Calories (per 100g)" value={String(editItem.calories_per_100g ?? editItem.calories ?? '')} onChange={(v: string) => setEditItem({ ...editItem, calories_per_100g: v })} kb="numeric" />
                   <Field label="Quality Grade (1-10)" value={String(editItem.quality_grade || '')} onChange={(v: string) => setEditItem({ ...editItem, quality_grade: v })} kb="numeric" />
                   <Field label="Image URL" value={editItem.image_url} onChange={(v: string) => setEditItem({ ...editItem, image_url: v })} />
                 </>
