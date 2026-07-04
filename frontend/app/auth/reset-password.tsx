@@ -35,7 +35,7 @@ export default function ResetPassword() {
 
   const validate = (): string | null => {
     if (!token) return lang === 'ar' ? 'الرابط غير صالح أو منتهي الصلاحية' : 'Invalid or expired link';
-    if (pw.length < 6) return lang === 'ar' ? 'كلمة المرور يجب أن تكون 6 أحرف على الأقل' : 'Password must be at least 6 characters';
+    if (pw.length < 8) return lang === 'ar' ? 'كلمة المرور يجب أن تكون 8 أحرف على الأقل' : 'Password must be at least 8 characters';
     if (pw !== pw2) return lang === 'ar' ? 'كلمتا المرور غير متطابقتين' : 'Passwords do not match';
     return null;
   };
@@ -125,8 +125,8 @@ export default function ResetPassword() {
           <Text style={styles.bigTitle}>{lang === 'ar' ? '🔐 كلمة مرور جديدة' : '🔐 New Password'}</Text>
           <Text style={styles.subTxt}>
             {lang === 'ar'
-              ? 'أدخل كلمة المرور الجديدة. يجب أن تكون 6 أحرف على الأقل.'
-              : 'Enter your new password. Must be at least 6 characters.'}
+              ? 'أدخل كلمة المرور الجديدة. يجب أن تكون 8 أحرف على الأقل.'
+              : 'Enter your new password. Must be at least 8 characters.'}
           </Text>
 
           <Text style={styles.lbl}>{lang === 'ar' ? 'كلمة المرور الجديدة' : 'New Password'}</Text>

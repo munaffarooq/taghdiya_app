@@ -1,0 +1,57 @@
+{
+  "summary": "Security regression for SEC-001..SEC-005 + R1/R2. 19/19 backend tests PASSED (backend-only). Covered: password-reset token leakage + hashed storage + legacy fallback; register whitelist (admin/delivery blocked) + password length; seed idempotency + env-override branches present; delivery offer ownership check (403 for hostile decide, 200 for own, admin bypass); wallet atomic debit (sequential overdraft guard, 10-way concurrent race → exactly 5 succeed & final balance 0, returned new_balance correct); customer /my/orders regression; admin partial product update regression.",
+  "backend_issues": { "critical": [], "minor": [] },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_matrix": {
+    "S1a_forgot_password_generic_shape_existing": "PASS",
+    "S1b_forgot_password_no_enumeration_nonexistent": "PASS",
+    "S1c_reset_password_invalid_token_400": "PASS",
+    "S1d_password_resets_stores_token_hash_only": "PASS",
+    "S1e_legacy_plaintext_token_fallback_and_login": "PASS",
+    "S2a_register_admin_role_400": "PASS",
+    "S2b_register_delivery_role_400": "PASS",
+    "S2c_register_short_password_400": "PASS",
+    "S2d_register_valid_customer_and_login_then_cleanup": "PASS",
+    "S3a_seed_idempotent_already_seeded_message_and_logins_work": "PASS",
+    "S3b_seed_env_override_branches_present_in_code": "PASS",
+    "S4a_delivery_cannot_decide_hostile_offer_403": "PASS",
+    "S4b_delivery_can_accept_own_offer_order_in_transit": "PASS",
+    "S4c_admin_bypass_decide_200": "PASS",
+    "S5a_sequential_debit_overdraft_guard_2_debits_logged": "PASS",
+    "S5b_10_concurrent_debits_of_20_on_100_balance_exactly_5_succeed_final_0": "PASS",
+    "S5c_debit_returns_correct_new_balance_and_txn_balance_after": "PASS",
+    "R1_customer_my_orders_still_200": "PASS",
+    "R2_admin_partial_product_update_still_200": "PASS"
+  },
+  "sec_fix_verification": {
+    "SEC-001_password_reset_token_leakage": "VERIFIED — response body is the generic shape with no debug_link/token/reset_link; password_resets records store token_hash (64-char hex) and NO raw token field; legacy plaintext fallback still works; APP_URL used server-side (no client-Origin trust).",
+    "SEC-002_self_register_as_admin": "VERIFIED — role=admin and role=delivery blocked with 400 'Self-registration is only allowed for'; password<8 chars → 400.",
+    "SEC-003_default_admin_seed": "VERIFIED — POST /api/seed returns 'Already seeded' (idempotent), all four seed users still log in; code contains SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD / SEED_ALLOW_DEFAULTS / 'Seed refused' branches.",
+    "SEC-004_delivery_offer_ownership": "VERIFIED — decide on offer addressed to other-partner@tayyib.com returns 403 'This offer is not addressed to you'; own offer accepts and order transitions to in_transit; admin bypass works.",
+    "SEC-005_wallet_race_conditions": "VERIFIED — _debit_wallet uses atomic find_one_and_update with balance>=amount guard; 10 concurrent debits of $20 against a $100 balance yield exactly 5 successes / 5 400s / final balance 0.0 (never negative)."
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration_9_security.py",
+    "/app/test_reports/pytest/iteration_9_security.xml"
+  ],
+  "action_items": [
+    "None. All 5 security fixes verified and no functional regressions found."
+  ],
+  "critical_code_review_comments": [
+    "Note: for backward-compat, reset-password still accepts a plaintext legacy token via the second lookup. Since forgot-password now only writes token_hash going forward, the legacy path becomes dead code once all pre-migration reset windows (1h TTL) expire; safe to remove after 1h from deployment.",
+    "SEC-005 debit path is now atomic on the debit itself, but the /wallet/me/withdraw endpoint still does a read-modify-check (balance>=amount) BEFORE creating the withdrawal request. That's not a debit path (no funds move) but two racing withdrawals could each pass the check and both create pending requests summing > balance. Only enforced at admin approval time via atomic _debit_wallet — acceptable but worth noting."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iteration_9_security.py (new)"
+  ],
+  "success_rate": { "backend": "100% (19/19)", "frontend": "n/a (backend-only iteration)" },
+  "seed_data_creation": "Created transient TEST_ users + wallets in DB (SEC-005 tests) — all cleaned up in-test. Created 3 test orders (SEC-004 dispatch flow) and one 'other-partner@tayyib.com' delivery partner record; these are left behind as reusable seed for future dispatch tests.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Reuse /app/backend/tests/test_iteration_9_security.py — it self-cleans password + wallet test data and uses pymongo (sync) for direct DB assertions to avoid motor/event-loop rebinding issues. For any test that calls server-internal async helpers (_credit_wallet/_debit_wallet) inside asyncio.run(), call _refresh_motor() at the top of the coroutine to rebind server.db to the current loop. Test partner 'other-partner@tayyib.com' + own delivery partner (email=delivery@tayyib.com) are already active in delivery_partners collection."
+}

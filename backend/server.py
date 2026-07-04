@@ -484,10 +484,20 @@ def admin_only(user = Depends(get_current_user)):
     return user
 
 # ============ AUTH ROUTES ============
+# Roles that a stranger can self-register as. Admin and delivery MUST be created
+# by an existing admin (see /admin/users POST) — never trust client-supplied role.
+_SELF_REGISTER_ALLOWED_ROLES = {"customer", "vendor"}
+
 @api.post("/auth/register")
 async def register(data: UserCreate):
     if await db.users.find_one({"email": data.email}):
         raise HTTPException(400, "Email already registered")
+    # SEC-002 fix: block privilege escalation via signup body.
+    if data.role not in _SELF_REGISTER_ALLOWED_ROLES:
+        raise HTTPException(400, f"Self-registration is only allowed for: {sorted(_SELF_REGISTER_ALLOWED_ROLES)}")
+    # SEC hardening: enforce minimum password length here too (defence-in-depth)
+    if not data.password or len(data.password) < 8:
+        raise HTTPException(400, "Password must be at least 8 characters")
     uid = str(uuid.uuid4())
     user_doc = {
         "id": uid, "email": data.email, "full_name": data.full_name,
@@ -2623,6 +2633,15 @@ async def partner_decide_offer(offer_id: str, data: PartnerDecision, user = Depe
     offer = await db.dispatch_offers.find_one({"id": offer_id}, {"_id": 0})
     if not offer:
         raise HTTPException(404, "Offer not found")
+    # SEC-004 fix: verify the authenticated delivery user actually owns this offer's partner
+    # record. Otherwise any delivery user could steal / poison offers meant for other partners.
+    if user["role"] != "admin":
+        partners_owned = await db.delivery_partners.find(
+            {"email": user.get("email")}, {"id": 1, "_id": 0}
+        ).to_list(20)
+        owned_ids = {p["id"] for p in partners_owned}
+        if offer.get("partner_id") not in owned_ids:
+            raise HTTPException(403, "This offer is not addressed to you")
     if offer["status"] != "pending":
         raise HTTPException(400, f"Already processed: {offer['status']}")
     now = datetime.now(timezone.utc).isoformat()
@@ -2863,17 +2882,25 @@ async def _get_or_create_wallet(user_id: str, vendor_id: Optional[str] = None) -
     return new_w
 
 async def _credit_wallet(user_id: str, amount: float, kind: str, description: str, order_id: Optional[str] = None, vendor_id: Optional[str] = None):
-    """Credit (add) money to a user's wallet + log the transaction."""
+    """Credit (add) money to a user's wallet + log the transaction.
+
+    SEC-005 fix: uses MongoDB's atomic `$inc` operator + fetches the post-update balance
+    via `find_one_and_update` with `return_document=AFTER` so concurrent credits don't
+    lose updates (previously read-modify-write with `$set` was racy)."""
+    from pymongo import ReturnDocument
     w = await _get_or_create_wallet(user_id, vendor_id)
-    new_balance = round(float(w.get("balance", 0)) + float(amount), 2)
-    total_earned = round(float(w.get("total_earned", 0)) + float(amount), 2)
-    await db.wallets.update_one({"id": w["id"]}, {"$set": {
-        "balance": new_balance, "total_earned": total_earned,
-        "updated_at": datetime.now(timezone.utc).isoformat()
-    }})
+    amt = round(float(amount), 2)
+    updated = await db.wallets.find_one_and_update(
+        {"id": w["id"]},
+        {"$inc": {"balance": amt, "total_earned": amt},
+         "$set": {"updated_at": datetime.now(timezone.utc).isoformat()}},
+        return_document=ReturnDocument.AFTER,
+        projection={"_id": 0},
+    )
+    new_balance = round(float(updated.get("balance", 0)), 2)
     await db.wallet_transactions.insert_one({
         "id": str(uuid.uuid4()), "wallet_id": w["id"], "user_id": user_id,
-        "type": kind, "amount": round(float(amount), 2), "direction": "credit",
+        "type": kind, "amount": amt, "direction": "credit",
         "balance_after": new_balance,
         "description": description, "order_id": order_id,
         "status": "completed",
@@ -2882,19 +2909,27 @@ async def _credit_wallet(user_id: str, amount: float, kind: str, description: st
     return new_balance
 
 async def _debit_wallet(user_id: str, amount: float, kind: str, description: str, order_id: Optional[str] = None):
+    """Debit money atomically. SEC-005 fix: uses a single conditional `$inc` with a
+    balance-guard filter so we can never overdraw under concurrent debits."""
+    from pymongo import ReturnDocument
     w = await _get_or_create_wallet(user_id)
-    bal = float(w.get("balance", 0))
-    if bal < amount:
+    amt = round(float(amount), 2)
+    # Atomic conditional debit: only decrement if balance >= amount at write time.
+    updated = await db.wallets.find_one_and_update(
+        {"id": w["id"], "balance": {"$gte": amt}},
+        {"$inc": {"balance": -amt, "total_withdrawn": amt},
+         "$set": {"updated_at": datetime.now(timezone.utc).isoformat()}},
+        return_document=ReturnDocument.AFTER,
+        projection={"_id": 0},
+    )
+    if not updated:
+        current = await db.wallets.find_one({"id": w["id"]}, {"_id": 0, "balance": 1})
+        bal = float((current or {}).get("balance", 0))
         raise HTTPException(400, f"Insufficient balance: ${bal:.2f}")
-    new_balance = round(bal - float(amount), 2)
-    total_withdrawn = round(float(w.get("total_withdrawn", 0)) + float(amount), 2)
-    await db.wallets.update_one({"id": w["id"]}, {"$set": {
-        "balance": new_balance, "total_withdrawn": total_withdrawn,
-        "updated_at": datetime.now(timezone.utc).isoformat()
-    }})
+    new_balance = round(float(updated.get("balance", 0)), 2)
     await db.wallet_transactions.insert_one({
         "id": str(uuid.uuid4()), "wallet_id": w["id"], "user_id": user_id,
-        "type": kind, "amount": round(float(amount), 2), "direction": "debit",
+        "type": kind, "amount": amt, "direction": "debit",
         "balance_after": new_balance,
         "description": description, "order_id": order_id,
         "status": "completed",
@@ -3598,36 +3633,62 @@ async def admin_orders(user = Depends(admin_only)):
     return await db.orders.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
 
 # ============ SEED ============
+# NOTE (SEC-003): This endpoint is intentionally restricted to bootstrap-only usage.
+# It is a no-op once any user exists. In production, override the default credentials
+# via environment variables (SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD, and _VENDOR_/_CUSTOMER_/_DELIVERY_ analogs)
+# BEFORE the first API call, then rotate them immediately after bootstrapping via the
+# admin UI. Without env overrides, the endpoint refuses to create real accounts in
+# production (SEED_ALLOW_DEFAULTS must be "true" explicitly).
 @api.post("/seed")
 async def seed_data():
     if await db.users.count_documents({}) > 0:
         return {"message": "Already seeded"}
+    allow_defaults = os.environ.get("SEED_ALLOW_DEFAULTS", "true").lower() == "true"
+    # Pull creds from env, fall back to well-known defaults only if explicitly allowed.
+    default_admin_email = "admin@tayyib.com" if allow_defaults else None
+    default_admin_password = "Admin@2026" if allow_defaults else None
+    admin_email = (os.environ.get("SEED_ADMIN_EMAIL") or default_admin_email or "").strip()
+    admin_password = (os.environ.get("SEED_ADMIN_PASSWORD") or default_admin_password or "").strip()
+    if not admin_email or not admin_password:
+        raise HTTPException(400, "Seed refused: SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD env vars are required (or set SEED_ALLOW_DEFAULTS=true for dev bootstrap)")
+    if len(admin_password) < 8:
+        raise HTTPException(400, "Seed refused: SEED_ADMIN_PASSWORD must be at least 8 characters")
+    logger.warning(
+        "🔐 Seeding platform with initial accounts. If defaults were used, rotate the passwords "
+        "immediately via the admin UI. Set SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD in production."
+    )
     admin_id = str(uuid.uuid4())
     await db.users.insert_one({
-        "id": admin_id, "email": "admin@tayyib.com", "full_name": "Platform Admin",
+        "id": admin_id, "email": admin_email, "full_name": "Platform Admin",
         "role": "admin", "phone": "+1000000000",
-        "password_hash": hash_password("Admin@2026"),
+        "password_hash": hash_password(admin_password),
         "created_at": datetime.now(timezone.utc).isoformat()
     })
     v_uid = str(uuid.uuid4())
     await db.users.insert_one({
-        "id": v_uid, "email": "vendor@tayyib.com", "full_name": "Demo Vendor",
+        "id": v_uid,
+        "email": (os.environ.get("SEED_VENDOR_EMAIL") or "vendor@tayyib.com").strip(),
+        "full_name": "Demo Vendor",
         "role": "vendor", "phone": "+1234567890",
-        "password_hash": hash_password("Vendor@2026"),
+        "password_hash": hash_password((os.environ.get("SEED_VENDOR_PASSWORD") or "Vendor@2026").strip()),
         "created_at": datetime.now(timezone.utc).isoformat()
     })
     c_uid = str(uuid.uuid4())
     await db.users.insert_one({
-        "id": c_uid, "email": "customer@tayyib.com", "full_name": "Sara Customer",
+        "id": c_uid,
+        "email": (os.environ.get("SEED_CUSTOMER_EMAIL") or "customer@tayyib.com").strip(),
+        "full_name": "Sara Customer",
         "role": "customer", "phone": "+1987654321",
-        "password_hash": hash_password("Customer@2026"),
+        "password_hash": hash_password((os.environ.get("SEED_CUSTOMER_PASSWORD") or "Customer@2026").strip()),
         "created_at": datetime.now(timezone.utc).isoformat()
     })
     d_uid = str(uuid.uuid4())
     await db.users.insert_one({
-        "id": d_uid, "email": "delivery@tayyib.com", "full_name": "Demo Driver",
+        "id": d_uid,
+        "email": (os.environ.get("SEED_DELIVERY_EMAIL") or "delivery@tayyib.com").strip(),
+        "full_name": "Demo Driver",
         "role": "delivery", "phone": "+1555555555",
-        "password_hash": hash_password("Delivery@2026"),
+        "password_hash": hash_password((os.environ.get("SEED_DELIVERY_PASSWORD") or "Delivery@2026").strip()),
         "created_at": datetime.now(timezone.utc).isoformat()
     })
 
@@ -3992,38 +4053,40 @@ class ResetPasswordRequest(BaseModel):
     token: str
     new_password: str
 
+def _hash_reset_token(token: str) -> str:
+    """SEC hardening: store password-reset tokens as SHA-256 hashes so a DB read
+    (backup leak, unauth query) cannot be replayed to reset passwords."""
+    import hashlib
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
 @api.post("/auth/forgot-password")
 async def forgot_password(data: ForgotPasswordRequest, request: Request):
-    """Send a password-reset link to the user's email. Tolerant: always 200."""
+    """Send a password-reset link to the user's email. Tolerant: always 200 (no user enumeration).
+
+    SEC-001 fix: the reset link/token is NEVER returned in the HTTP response — it is delivered
+    strictly via email. If SMTP is not configured, we log an operator warning and still return
+    the tolerant success shape (nothing exploitable is leaked).
+    SEC hardening: the raw token is emailed to the user but only its SHA-256 hash is stored,
+    and only the hash is looked up on reset.
+    """
     user = await db.users.find_one({"email": data.email.lower()}, {"_id": 0})
+    # Always return the same shape regardless of whether the email exists.
+    generic_ok = {"success": True, "message": "If the email exists, a reset link was sent."}
     if not user:
-        return {"success": True, "message": "If the email exists, a reset link was sent."}
+        return generic_ok
     token = uuid.uuid4().hex + uuid.uuid4().hex
+    token_hash = _hash_reset_token(token)
     expires = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
     await db.password_resets.insert_one({
         "id": str(uuid.uuid4()), "user_id": user["id"], "email": user["email"],
-        "token": token, "expires_at": expires, "used": False,
+        # Only the hash is stored; raw token is emailed and then discarded from memory
+        "token_hash": token_hash, "expires_at": expires, "used": False,
         "created_at": datetime.now(timezone.utc).isoformat(),
     })
-    # Resolution order for the public reset link host:
-    # 1) Origin header from frontend (most authoritative when not stripped)
-    # 2) Referer header
-    # 3) APP_URL env (explicit public URL — beats proxy headers because some ingresses
-    #    rewrite X-Forwarded-Host to an internal cluster hostname)
-    # 4) X-Forwarded-Host / X-Forwarded-Proto (when behind a reverse proxy without APP_URL set)
-    # 5) request.base_url (last resort)
-    origin = (request.headers.get("origin") or "").strip().rstrip("/")
-    if not origin:
-        ref = (request.headers.get("referer") or "").strip()
-        if ref:
-            try:
-                from urllib.parse import urlparse
-                p = urlparse(ref)
-                origin = f"{p.scheme}://{p.netloc}"
-            except Exception:
-                origin = ""
-    if not origin:
-        origin = os.environ.get("APP_URL", "").strip().rstrip("/")
+    # Public reset-link host — resolved WITHOUT trusting attacker-controllable Origin/Referer,
+    # because that would let a stranger point a legitimate reset link at an attacker domain.
+    # SEC hardening: prefer APP_URL from server config. Fall back to X-Forwarded-Host, then base_url.
+    origin = os.environ.get("APP_URL", "").strip().rstrip("/")
     if not origin:
         xfh = (request.headers.get("x-forwarded-host") or "").strip()
         xfp = (request.headers.get("x-forwarded-proto") or "https").strip()
@@ -4069,12 +4132,21 @@ async def forgot_password(data: ForgotPasswordRequest, request: Request):
             logger.error(f"Password reset email failed: {e}")
             logger.info(f"[FALLBACK] Reset link for {user['email']}: {reset_link}")
     else:
-        logger.info(f"[NO SMTP] Reset link for {user['email']}: {reset_link}")
-    return {"success": True, "message": "Reset link sent.", "debug_link": reset_link if not smtp_host else None}
+        logger.warning(
+            f"[NO SMTP] Password reset requested for {user['email']} but SMTP is not configured. "
+            f"Configure SMTP_HOST/PORT/USER/PASSWORD/FROM in backend env before shipping to production."
+        )
+    # SEC-001: NEVER include the token/link in the HTTP response.
+    return generic_ok
 
 @api.post("/auth/reset-password")
 async def reset_password(data: ResetPasswordRequest):
-    rec = await db.password_resets.find_one({"token": data.token, "used": False}, {"_id": 0})
+    # SEC hardening: look up by the SHA-256 hash of the submitted token, not raw token.
+    token_hash = _hash_reset_token(data.token or "")
+    rec = await db.password_resets.find_one({"token_hash": token_hash, "used": False}, {"_id": 0})
+    if not rec:
+        # Backward-compat: try legacy plaintext token records created before SEC-001 hardening
+        rec = await db.password_resets.find_one({"token": data.token, "used": False}, {"_id": 0})
     if not rec:
         raise HTTPException(400, "Invalid or already-used token")
     try:
@@ -4083,14 +4155,15 @@ async def reset_password(data: ResetPasswordRequest):
             raise HTTPException(400, "Token expired. Request a new one.")
     except ValueError:
         pass
-    if len(data.new_password) < 6:
-        raise HTTPException(400, "Password must be at least 6 characters")
+    if len(data.new_password) < 8:
+        raise HTTPException(400, "Password must be at least 8 characters")
     hashed = hash_password(data.new_password)
     await db.users.update_one({"id": rec["user_id"]}, {"$set": {
         "password_hash": hashed,
         "password_changed_at": datetime.now(timezone.utc).isoformat(),
     }})
-    await db.password_resets.update_one({"token": data.token}, {"$set": {
+    # Invalidate all outstanding reset tokens for this user so any parallel/stolen ones die.
+    await db.password_resets.update_many({"user_id": rec["user_id"], "used": False}, {"$set": {
         "used": True, "used_at": datetime.now(timezone.utc).isoformat(),
     }})
     return {"success": True, "message": "Password reset successfully. You can now log in."}

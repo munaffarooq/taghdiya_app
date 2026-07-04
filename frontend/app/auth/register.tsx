@@ -53,8 +53,8 @@ export default function Register() {
       Alert.alert('!', isRTL ? 'يرجى ملء كل الحقول' : 'Please fill all fields');
       return false;
     }
-    if (form.password.length < 6) {
-      Alert.alert('!', isRTL ? 'كلمة المرور قصيرة (6 أحرف على الأقل)' : 'Password too short (min 6)');
+    if (form.password.length < 8) {
+      Alert.alert('!', isRTL ? 'كلمة المرور قصيرة (8 أحرف على الأقل)' : 'Password too short (min 8)');
       return false;
     }
     return true;
